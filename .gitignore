@@ -1,0 +1,6 @@
+P0-*.json
+dist/
+node_modules/
+*.log
+.DS_Store
+Thumbs.db

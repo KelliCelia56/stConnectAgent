@@ -1,0 +1,15 @@
+{
+  "jobId": "p0-ecc-hT84jQ",
+  "folder": "/storage/emulated/0/charactercards/stConnectAgent/jobs/p0-ecc-hT84jQ/P0 星图馆",
+  "name": "P0 星图馆",
+  "platform": "android",
+  "windowsPreview": {
+    "program": "C:\\Windows\\explorer.exe",
+    "args": [
+      "D:\\charactercards\\stConnectAgent\\jobs\\p0-ecc-hT84jQ\\P0 星图馆"
+    ]
+  },
+  "androidUri": "content://com.android.externalstorage.documents/document/primary%3Acharactercards%2FstConnectAgent%2Fjobs%2Fp0-ecc-hT84jQ%2FP0%20%E6%98%9F%E5%9B%BE%E9%A6%86",
+  "androidHandler": "com.android.intentresolver/.ResolverActivity",
+  "http": "verified-only"
+}

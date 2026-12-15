@@ -1,0 +1,21 @@
+spec: chara_card_v3
+spec_version: "3.0"
+data:
+  name: P0 星图馆
+  description: P0 星图馆/description.md
+  tags:
+    - P0
+    - 星图
+  creator: P0
+  character_version: "1.0"
+  mes_example: P0 星图馆/example_messages.md
+  extensions: P0 星图馆/extensions
+  system_prompt: ""
+  post_history_instructions: ""
+  message: P0 星图馆/message
+  personality: P0 星图馆/personality.md
+  scenario: P0 星图馆/scenario.md
+  creator_notes: P0 星图馆/creator_notes.md
+  world_book: P0 星图馆/world_book
+  group_only_greetings: P0 星图馆/group_only_greetings
+  image_path: character.png

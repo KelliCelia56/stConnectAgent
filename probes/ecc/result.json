@@ -1,0 +1,244 @@
+{
+  "ok": true,
+  "eccVersion": "0.1.0",
+  "node": "v24.23.0",
+  "platform": "android",
+  "jobId": "p0-ecc-hT84jQ",
+  "repository": "/storage/emulated/0/charactercards/stConnectAgent/jobs/p0-ecc-hT84jQ/P0 星图馆",
+  "isolatedRepository": "/storage/emulated/0/charactercards/stConnectAgent/jobs/p0-ecc-dbpc2Q/P0 星图馆",
+  "normalization": {
+    "changed": [
+      "spec",
+      "spec_version",
+      "create_date"
+    ],
+    "added": [
+      "contributors",
+      "data.group_only_greetings"
+    ],
+    "addedEntryKeys": [
+      "exclude_recursion",
+      "display_index",
+      "useProbability",
+      "depth",
+      "selectiveLogic",
+      "outlet_name",
+      "group",
+      "group_override",
+      "group_weight",
+      "prevent_recursion",
+      "delay_until_recursion",
+      "scan_depth",
+      "match_whole_words",
+      "use_group_scoring",
+      "case_sensitive",
+      "automation_id",
+      "role",
+      "vectorized",
+      "sticky",
+      "cooldown",
+      "delay",
+      "match_persona_description",
+      "match_character_description",
+      "match_character_personality",
+      "match_character_depth_prompt",
+      "match_scenario",
+      "match_creator_notes",
+      "triggers",
+      "ignore_budget",
+      "_filename"
+    ]
+  },
+  "changedAfterEdit": [
+    "description",
+    "data.description"
+  ],
+  "coverSHA256": "eceb07ef385789b54eeada2d7b6b49a9ed91819bc7097ab66477b862abb86d1b",
+  "sameNameIsolation": true,
+  "unchangedInput": true,
+  "edgeCase": {
+    "rejectWholeCardReplacement": true,
+    "risks": [
+      {
+        "key": "data.extensions.world",
+        "before": "",
+        "after": "P0 检索簿",
+        "dropped": false
+      },
+      {
+        "key": "data.group_only_greetings",
+        "before": [
+          "仅出现在群聊。"
+        ],
+        "after": [],
+        "dropped": false
+      },
+      {
+        "key": "data.p0_extra",
+        "before": "未注册的 data 字段",
+        "after": null,
+        "dropped": true
+      }
+    ]
+  },
+  "steps": [
+    {
+      "job": "jobs",
+      "args": [
+        "--version"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "info",
+        "source.png"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "repo",
+        "source.png"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-dbpc2Q",
+      "args": [
+        "info",
+        "source.png"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-dbpc2Q",
+      "args": [
+        "repo",
+        "source.png"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "build",
+        "P0 星图馆",
+        "-f",
+        "json",
+        "-o",
+        "baseline"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "build",
+        "P0 星图馆",
+        "-f",
+        "json",
+        "-o",
+        "untouched"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "validate",
+        "P0 星图馆"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "lint",
+        "P0 星图馆"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "build",
+        "P0 星图馆",
+        "-f",
+        "json",
+        "-o",
+        "candidate"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "validate",
+        "candidate.json"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "build",
+        "P0 星图馆",
+        "-f",
+        "png",
+        "--legacy",
+        "-o",
+        "candidate"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "validate",
+        "candidate.png"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "validate",
+        "invalid.json"
+      ],
+      "exit": 1,
+      "expectedFailure": true
+    },
+    {
+      "job": "p0-ecc-hT84jQ",
+      "args": [
+        "lint",
+        "duplicate.json"
+      ],
+      "exit": 1,
+      "expectedFailure": true
+    },
+    {
+      "job": "p0-ecc-dbpc2Q",
+      "args": [
+        "build",
+        "P0 星图馆",
+        "-f",
+        "json",
+        "-o",
+        "edge"
+      ],
+      "exit": 0
+    },
+    {
+      "job": "p0-ecc-dbpc2Q",
+      "args": [
+        "validate",
+        "edge.json"
+      ],
+      "exit": 0
+    }
+  ]
+}

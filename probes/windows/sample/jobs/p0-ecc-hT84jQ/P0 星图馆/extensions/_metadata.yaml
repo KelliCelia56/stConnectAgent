@@ -1,0 +1,8 @@
+world: P0 检索簿
+talkativeness: "0.5"
+fav: true
+p0_unknown:
+  nested:
+    - 保留此值
+    - 0
+    - false

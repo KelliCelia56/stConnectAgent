@@ -1,0 +1,23 @@
+index: 7
+name: 北斗图
+enabled: true
+activationMode: keyword
+key:
+  - 北斗
+secondaryKey: []
+selectiveLogic: andAny
+role: null
+caseSensitive: null
+excludeRecursion: false
+preventRecursion: false
+probability: 100
+position: beforeChar
+order: 100
+depth: 4
+other:
+  use_regex: false
+  selective: true
+  name: null
+  priority: null
+  extensions:
+    p0_unknown: 保留此键
