@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "stConnectAgent (Card Editor Bridge)",
+    "description": "In-process bridge plugin connecting SillyTavern to DeepSeek Harness and ECC for interactive character card editing."
+  }
+}

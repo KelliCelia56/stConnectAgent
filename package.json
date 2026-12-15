@@ -1,0 +1,57 @@
+{
+  "name": "dsh-st-connect-agent",
+  "private": true,
+  "version": "0.1.0",
+  "description": "In-process DeepSeek Harness bridge plugin for SillyTavern character card editing (stConnectAgent)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KelliCelia56/stConnectAgent.git"
+  },
+  "homepage": "https://github.com/KelliCelia56/stConnectAgent#readme",
+  "bugs": {
+    "url": "https://github.com/KelliCelia56/stConnectAgent/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "sillytavern",
+    "character-card"
+  ],
+  "main": "./dsh-plugin/index.mjs",
+  "exports": {
+    ".": "./dsh-plugin/index.mjs",
+    "./cordis.patch.yml": "./dsh-plugin/cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dsh-plugin/",
+    "bridge/",
+    "locale/*.json",
+    "probes/explorer/repository.mjs",
+    "probes/ecc/launcher.mjs"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.0",
+    "@deepseek-ai/schemastery": ">=3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/schemastery": { "optional": true }
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./dsh-plugin/cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+  },
+  "scripts": {
+    "start:bridge": "node bridge/index.mjs",
+    "test": "node --test probes/explorer/explorer.test.mjs probes/ecc/launcher.test.mjs test/*.test.mjs"
+  }
+}

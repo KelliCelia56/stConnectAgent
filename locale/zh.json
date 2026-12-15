@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "改卡 Agent (stConnectAgent)",
+    "description": "DeepSeek Harness 进程内桥接插件，连接 SillyTavern 与 ECC，在游玩时通过 Agent 对话预览并修改角色卡。"
+  }
+}

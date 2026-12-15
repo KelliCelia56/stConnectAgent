@@ -71,13 +71,17 @@
 | dsh `0.3.0-rc.2` | Windows 桌面端（Electron `44.11.5`，Node `24.22.3`）内置 `0.3.0-rc.2`（全局 npm 缺失或为旧版 `0.1.0-rc.6` 时可复用桌面端内置包）；Termux 运行独立 `dsh web 0.3.0-rc.2`（`u:r:ksu:s0`）。`dsh-client-connection` 实施来源信任边界，拒绝跨站浏览器直连 | 执行多轮改稿、技能选择与可选搜索，通过本机桥接服务以 HTTP RPC 驱动，与酒馆剧情生成模型分开 |
 
 ```text
-SillyTavern 改卡面板  ⇄  本机 Node.js 服务  ⇄  dsh（Web HTTP RPC / 自托管实例）
-       │                     │                         │
-  读上下文、确认应用      基线、ECC、差异、权限控制      编辑本次草稿
-                             └── 任务专属的 ECC 仓库 ──┘
+同机推荐（零第二实例）：
+SillyTavern UI 扩展  ⇄  127.0.0.1:17381 (dsh-plugin 进程内桥接)  ⇄  宿主 dsh Cordis 服务
+
+跨机 / SSH 场景（可选 ST Server Plugin）：
+SillyTavern UI 扩展  ⇄  ST Server Plugin (/api/plugins/st-connect-agent)  ⇄  ssh -N -L  ⇄  DSH 插件 (127.0.0.1:17381)
+
+无插件回退：
+SillyTavern UI 扩展  ⇄  独立 Node.js 桥接 (bridge/index.mjs)  ⇄  dsh（Mode A/B/C）
 ```
 
-Windows 桥接进程由当前登录用户在交互式桌面启动。浏览器不能直接启动本机 ECC 或 Explorer，也不能跨站直连 `127.0.0.1:3080`（`api-request-trust.ts` 会校验 `Host`/`Origin` 同 authority 并拒绝 `sec-fetch-site: cross-site`）。打开仓库时，扩展只提交任务 ID；桥接服务在本机准备目录并驱动 dsh，无需额外启动 Codex 或 MCP。浏览器继续使用酒馆自己的登录状态和请求头，桥接服务不代管酒馆账号，也不直接改酒馆数据目录。
+Windows 优先推荐在已有 DSH 进程内加载 `dsh-plugin`（标准 `dsh.bundle`）：无需另起第二个 `dsh` 实例或捕获桌面端 stdout token，且会话直接出现在当前 DSH 侧边栏；插件仍只监听 `127.0.0.1:17381`，在进程内强制 `agentPreset: 'standard'` 与 `permissionPresets` 降级，并负责 ECC 仓库与 Explorer 定位。跨机部署时由可选 ST Server Plugin 托管受限 `ssh -N -L` 端口转发与同源反代（`enableServerPlugins: true`）。独立桥接服务保留作为无需修改 DSH 配置时的回退方案。打开仓库时，扩展只提交任务 ID，桥接层不代管酒馆账号，也不直接改酒馆数据目录。
 
 P1 联调须核实共存插件影响：两端 SillyTavern 常驻第三方扩展（如 `LittleWhiteBox`、`ST-Prompt-Template`、`cocktail` 等），两端 dsh 也安装了 `dsh-easyrewrite`、`dsh-preset-enhance`、`ds-harness-remote` 等插件，建立测试会话前应确认其对默认预设与提示词体积的影响。
 

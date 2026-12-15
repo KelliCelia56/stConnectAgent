@@ -1,8 +1,67 @@
-# stConnectAgent · P0 接入验证
+# stConnectAgent · P0 & P1 使用与验证指南
 
-**目标平台是 Windows 本机。** 酒馆、dsh、ECC 和用于打开目录的服务都在同一台电脑上运行。这里交付的是 P0 验证工具，尚未安装魔法棒菜单或实现正式改卡面板。详见 [设计文档](./DESIGN.md)。
+**目标平台是 Windows 本机。** 酒馆、dsh、ECC 和本机桥接守护进程都在同一台电脑上运行（Android / Termux 保留为另一条本机部署路径）。详见 [设计文档](./DESIGN.md) 与 [交接文档](./HANDOFF.md)。
 
-## 在 Windows 上验证
+## 快速安装与启动（推荐：进程内 DSH 插件 + ST 扩展）
+
+本仓库同时作为标准 `dsh.bundle`（根目录 `package.json`）与 SillyTavern 扩展（根目录 `manifest.json`）发布，**DeepSeek Harness 与 SillyTavern 共用同一个 GitHub 仓库地址**：
+
+```text
+https://github.com/KelliCelia56/stConnectAgent
+```
+
+### 方式 1（推荐）：GitHub 地址一键安装（进程内 DSH 插件，不另起第二个 DSH 实例）
+
+1. **安装 DeepSeek Harness 插件**（需本机已安装 `git` 且能访问 GitHub；**不要**粘贴带 `/tree/main/...` 的网页子目录链接）：
+   - **桌面端（DSH Desktop）**：打开 **插件 → 添加插件**，粘贴 `https://github.com/KelliCelia56/stConnectAgent` 点击安装并重启桌面端（若已开启插件热重载则会即时生效）。
+   - **独立 `dsh web`（`web` profile）**：
+     ```sh
+     dsh plugin --profile web add https://github.com/KelliCelia56/stConnectAgent
+     ```
+   - **更新说明**：DSH `0.3.0-rc.2` 对普通 GitHub 地址安装的插件不提供内置版本列表或一键更新，升级时请先卸载再重新安装。
+   - **本地开发 / 离线备选**：
+     ```powershell
+     # 桌面端共享层注入（写入 $DSH_HOME/cordis.patch.yml；预览：--dry-run；卸载：--uninstall）
+     node scripts\install-dsh-plugin.mjs --home-patch --port 17381
+     # 或在独立 web profile 中链接本地仓库：
+     dsh plugin --profile web add link:<本仓库绝对路径>
+     ```
+2. **获取配对凭据（`pair-token`）**：
+   - 插件在回环地址 `127.0.0.1:17381` 监听，首次启动后自动生成 32 字节随机配对凭据并写入私有状态目录（日志仅打印文件路径，不打印凭据内容）：
+     - Windows：`%LOCALAPPDATA%\stConnectAgent\pair-token`
+     - Linux / Android：`~/.local/state/stConnectAgent/pair-token`（或 `$XDG_STATE_HOME/stConnectAgent/pair-token`）
+   - 也可以在 DSH 插件配置的 `pairToken` 或环境变量 `STCA_PAIR_TOKEN` 中显式指定固定凭据。
+3. **安装 SillyTavern UI 扩展**：
+   - **Git URL 一键安装**：打开酒馆 **Extensions → Install extension**，粘贴同一个地址 `https://github.com/KelliCelia56/stConnectAgent` 并安装；随后在「魔法棒 → 改卡 Agent → 连接设置」填入 `http://127.0.0.1:17381` 与上一步的 `pair-token`。
+   - **本地脚本安装备选**（支持 `--scope global` 与 `--scope user --user default-user`）：
+     ```powershell
+     node scripts\install-extension.mjs --st-dir "<SillyTavern 根目录>" --scope user --copy
+     # 卸载：node scripts\install-extension.mjs --st-dir "<SillyTavern 根目录>" --scope user --uninstall
+     ```
+4. **前置依赖（ECC 与技能）**：
+   - 发起实际改卡任务前，请在本机安装 ECC fork（`https://github.com/KelliCelia56/elegant-character-card`），并按需准备 `ecc-cli` 技能目录（可通过 DSH 插件配置 `skillsDir` 或环境变量 `STCA_SKILLS_DIR` 指定）。
+   - 未安装 ECC 时插件仍可正常启动（`/v1/health` 返回 `eccVersion: null`），安装好 ECC 后即可直接创建改卡任务。
+5. **（可选）跨机 / SSH 隧道接入（ST Server Plugin）**：
+   - 同机使用直接连 `http://127.0.0.1:17381` 即可。若需跨机或由酒馆服务端托管 `ssh -N -L` 端口转发与同源反代：
+     1. 安装服务端插件：
+        ```powershell
+        node scripts\install-server-plugin.mjs --st-dir "<SillyTavern 根目录>" --copy
+        ```
+     2. 在 SillyTavern 的 `config.yaml` 中设置 `enableServerPlugins: true`，并按需通过环境变量（`STCA_PROXY_MODE=ssh`、`STCA_SSH_HOST`、`STCA_SSH_USER`、`STCA_PAIR_TOKEN_FILE` 等）或插件目录 `config.json` 配置 SSH 目标后重启酒馆。
+     3. 在改卡面板「连接设置」切换至 **ST 服务端插件 / SSH（`/api/plugins/st-connect-agent`）**。
+
+### 方式 2（无插件回退）：独立桥接守护进程
+
+不安装 DSH 插件时，仍可双击 **`Start-Bridge.cmd`** 或运行 `node bridge\index.mjs`（需 Node.js 24，零第三方 npm 依赖；交互式终端未设 `STCA_PAIR_TOKEN` 时会在启动时打印一次性配对凭据）。
+
+### 运行全套自动化测试
+
+```powershell
+npm test
+# 若需同时运行真实 dsh 0.3.0-rc.2 集成测试（独立实例 + 进程内插件），请设置 STCA_DSH_DESKTOP_EXE 或 STCA_DSH_PACKAGE
+```
+
+## 在 Windows 上运行 P0 基线验证
 
 1. 克隆本仓库或将压缩包完整解压到可写目录。在当前登录用户的桌面运行，建议使用 Node.js 24。无需在此项目运行 `npm install`。
 2. 双击 **`P0-Windows.cmd`**。脚本用合成卡测试 ECC，随后通过本机回环接口要求资源管理器打开刚生成的角色仓库。它还会检查本机酒馆、dsh 和隔离会话。测试不会导入或改写你的角色、聊天或酒馆配置。

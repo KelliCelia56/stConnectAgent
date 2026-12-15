@@ -1,0 +1,356 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createBridgeApi, isPluginProxyUrl, validateBridgeUrl } from '../extension/lib/api.js';
+import {
+  checkCapabilities,
+  collectChatMessages,
+  projectChatMessage,
+  readTargetSnapshot,
+  readWorldbookBindings,
+} from '../extension/lib/context.js';
+import {
+  applyChatRule,
+  CHAT_RULE_KEY,
+  createChatRuleStore,
+  syncChatRuleInjection,
+  undoChatRule,
+} from '../extension/lib/chat-rule.js';
+import {
+  buildMergePayload,
+  checkTargetFreshness,
+  createCardUndoStore,
+  saveAsNewCard,
+  undoOriginalCard,
+  updateOriginalCard,
+} from '../extension/lib/card-apply.js';
+
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: k => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: k => map.delete(k),
+  };
+}
+
+test('api.js enforces loopback bridgeUrl, attaches headers, and formats offline errors', async () => {
+  assert.equal(validateBridgeUrl('http://127.0.0.1:17381/'), 'http://127.0.0.1:17381');
+  assert.equal(validateBridgeUrl('http://localhost:17381'), 'http://localhost:17381');
+  for (const bad of ['https://127.0.0.1:17381', 'http://example.com:17381', 'http://127.0.0.1:17381/v1', 'http://127.0.0.1']) {
+    assert.throws(() => validateBridgeUrl(bad));
+  }
+
+  let seen;
+  const api = createBridgeApi({
+    getConfig: () => ({ bridgeUrl: 'http://localhost:17381', pairToken: 'tok-abc', userScope: 'user-a' }),
+    fetchImpl: async (url, init) => {
+      seen = { url, init };
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  await api.health();
+  assert.equal(seen.url, 'http://localhost:17381/v1/health');
+  assert.equal(seen.init.headers.Authorization, 'Bearer tok-abc');
+  assert.equal(seen.init.headers['X-STCA-User-Scope'], 'user-a');
+
+  const offlineApi = createBridgeApi({
+    getConfig: () => ({ bridgeUrl: 'http://127.0.0.1:17381', pairToken: 'tok-abc', userScope: 'user-a' }),
+    fetchImpl: async () => { throw new TypeError('Failed to fetch'); },
+  });
+  await assert.rejects(() => offlineApi.health(), err => err.isNetwork && /冻结/.test(err.message));
+
+  assert.equal(isPluginProxyUrl('/api/plugins/st-connect-agent/'), '/api/plugins/st-connect-agent');
+  assert.equal(validateBridgeUrl('/api/plugins/st-connect-agent/'), '/api/plugins/st-connect-agent');
+  for (const badProxy of ['//evil.com/api/plugins/st-connect-agent', '/api/plugins/st-connect-agent/../x', '/api/other/x']) {
+    assert.equal(isPluginProxyUrl(badProxy), null);
+    assert.throws(() => validateBridgeUrl(badProxy));
+  }
+
+  let proxySeen;
+  const proxyApi = createBridgeApi({
+    getConfig: () => ({ bridgeUrl: '/api/plugins/st-connect-agent/', pairToken: '', userScope: 'user-b' }),
+    getHostHeaders: () => ({ 'X-CSRF-Token': 'csrf-123' }),
+    fetchImpl: async (url, init) => {
+      proxySeen = { url, init };
+      return { ok: true, status: 200, json: async () => ({ ok: true, mode: 'ssh' }) };
+    },
+  });
+  await proxyApi.pluginStatus();
+  assert.equal(proxySeen.url, '/api/plugins/st-connect-agent/status');
+  assert.equal(proxySeen.init.credentials, 'same-origin');
+  assert.equal(proxySeen.init.headers['X-CSRF-Token'], 'csrf-123');
+  assert.equal(proxySeen.init.headers.Authorization, undefined);
+  await proxyApi.tunnelReconnect();
+  assert.equal(proxySeen.url, '/api/plugins/st-connect-agent/tunnel/reconnect');
+});
+
+test('context.js projects strictly 4 fields, supports none/recent/range, and degrades without TavernHelper', () => {
+  const leaked = {
+    message_id: 3,
+    name: 'Alice',
+    role: 'assistant',
+    message: 'Hi',
+    swipes: ['secret alt'],
+    data: { hp: 10 },
+    extra: { reasoning: 'hidden chain' },
+  };
+  assert.deepEqual(projectChatMessage(leaked), { message_id: 3, name: 'Alice', role: 'assistant', message: 'Hi' });
+
+  const chat = [
+    { name: 'System', mes: 'sys', is_system: true },
+    { name: 'User', mes: 'm1', is_user: true },
+    { name: 'Alice', mes: 'm2', is_user: false },
+    { name: 'User', mes: 'm3', is_user: true },
+  ];
+  const ctx = {
+    characterId: 0,
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'c1', data: { extensions: { world: 'W1' } } }],
+    chat,
+    chatMetadata: { integrity: 'int-1', world_info: 'W2' },
+    getCurrentChatId: () => 'c1',
+    getRequestHeaders: () => ({}),
+    updateChatMetadata() {},
+    saveMetadata: async () => {},
+  };
+
+  assert.equal(checkCapabilities({ getContext: () => ctx }, null).hasHelper, false);
+  assert.equal(checkCapabilities({ getContext: () => ctx }, null).readOnlyMode, false);
+  assert.equal(checkCapabilities(null, null).readOnlyMode, true);
+
+  const none = collectChatMessages(ctx, null, { mode: 'none' });
+  assert.equal(none.messages.length, 0);
+
+  const recent = collectChatMessages(ctx, null, { mode: 'recent', count: 2, excludedIds: [2] });
+  assert.deepEqual(recent.messages, [{ message_id: 3, name: 'User', role: 'user', message: 'm3' }]);
+  assert.equal(recent.cutoffFloor, 3);
+
+  const helper = {
+    getChatMessages: () => [
+      { message_id: 1, name: 'User', role: 'user', message: 'm1', swipes: ['alt'] },
+      { message_id: 2, name: 'Alice', role: 'assistant', message: 'm2', extra: { reasoning: 'x' } },
+      { message_id: 3, name: 'User', role: 'user', message: 'm3' },
+    ],
+    getCharWorldbookNames: () => ({ primary: 'WB-Main', additional: ['WB-Extra'] }),
+    getChatWorldbookName: () => 'WB-Chat',
+  };
+  const ranged = collectChatMessages(ctx, helper, { mode: 'range', rangeStart: 1, rangeEnd: 2 });
+  assert.deepEqual(ranged.messages, [
+    { message_id: 1, name: 'User', role: 'user', message: 'm1' },
+    { message_id: 2, name: 'Alice', role: 'assistant', message: 'm2' },
+  ]);
+  assert.deepEqual(readWorldbookBindings(ctx, helper), [
+    { scope: 'character-primary', name: 'WB-Main' },
+    { scope: 'character-additional', name: 'WB-Extra' },
+    { scope: 'chat', name: 'WB-Chat' },
+  ]);
+  assert.equal(readTargetSnapshot(ctx).cardName, 'Alice');
+});
+
+test('chat-rule.js enforces A/B/C/D/E branch isolation, readback rollback on swallowed save failure, and clean injection sync', async () => {
+  const chats = new Map();
+  let currentChat = 'A';
+  let seq = 0;
+  let rejectSave = false;
+  const injected = new Map();
+
+  const context = {
+    characterId: 0,
+    characters: [{ name: 'Star', avatar: 'star.png', chat: 'A' }],
+    chat: [{ mes: 'hi' }],
+    chatMetadata: { integrity: 'int-A', unrelated: 'keep' },
+    getCurrentChatId: () => currentChat,
+    getRequestHeaders: () => ({ 'x-csrf': '1' }),
+    updateChatMetadata(patch) {
+      Object.assign(context.chatMetadata, patch);
+    },
+    async saveMetadata() {
+      if (rejectSave) return; // Swallow failure like ST 1.19.1!
+      chats.set(currentChat, structuredClone(context.chatMetadata));
+    },
+    setExtensionPrompt(id, text) {
+      if (text) injected.set(id, text);
+      else injected.delete(id);
+    },
+  };
+  chats.set('A', structuredClone(context.chatMetadata));
+
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const meta = chats.get(body.file_name);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => [{ chat_metadata: structuredClone(meta) }],
+    };
+  };
+
+  function branchFromCurrent(name) {
+    const parent = chats.get(currentChat);
+    chats.set(name, { ...structuredClone(parent), integrity: 'int-' + (++seq), main_chat: currentChat });
+  }
+  function loadChat(name) {
+    currentChat = name;
+    context.characters[0].chat = name;
+    context.chatMetadata = structuredClone(chats.get(name));
+  }
+
+  const undoStore = createChatRuleStore(createMemoryStorage());
+  const injectionState = { handle: null };
+  const deps = { context, helper: null, fetchImpl, undoStore, injectionState };
+
+  // A -> B before any rule
+  branchFromCurrent('B');
+  // Apply v1 on A
+  await applyChatRule(deps, { enabled: true, text: 'rule v1', expectedChatId: 'A', expectedIntegrity: 'int-A', expectedRevision: 0 });
+  assert.equal(injected.get(CHAT_RULE_KEY), 'rule v1');
+  // Verify no jobId, sessionId, keys, or paths stored in chatMetadata
+  const storedA = chats.get('A')[CHAT_RULE_KEY];
+  assert.deepEqual(Object.keys(storedA).sort(), ['enabled', 'revision', 'text', 'updatedAt', 'version']);
+
+  // Branch C inherits v1
+  branchFromCurrent('C');
+  // A -> v2, branch D inherits v2
+  await applyChatRule(deps, { enabled: true, text: 'rule v2', expectedChatId: 'A', expectedIntegrity: 'int-A', expectedRevision: 1 });
+  branchFromCurrent('D');
+
+  // Switch to C -> v3, branch E inherits v3
+  loadChat('C');
+  syncChatRuleInjection(deps);
+  assert.equal(injected.get(CHAT_RULE_KEY), 'rule v1');
+  await applyChatRule(deps, { enabled: true, text: 'rule v3', expectedChatId: 'C', expectedIntegrity: chats.get('C').integrity, expectedRevision: 1 });
+  branchFromCurrent('E');
+
+  // Disable on A -> only A changes
+  loadChat('A');
+  syncChatRuleInjection(deps);
+  assert.equal(injected.get(CHAT_RULE_KEY), 'rule v2');
+  await applyChatRule(deps, { enabled: false, text: '', expectedChatId: 'A', expectedIntegrity: 'int-A', expectedRevision: 2 });
+
+  assert.equal(chats.get('A')[CHAT_RULE_KEY].enabled, false);
+  assert.equal(chats.get('B')[CHAT_RULE_KEY], undefined);
+  assert.equal(chats.get('C')[CHAT_RULE_KEY].text, 'rule v3');
+  assert.equal(chats.get('D')[CHAT_RULE_KEY].text, 'rule v2');
+  assert.equal(chats.get('E')[CHAT_RULE_KEY].text, 'rule v3');
+
+  // Undo on A restores rule v2
+  await undoChatRule(deps);
+  assert.equal(chats.get('A')[CHAT_RULE_KEY].enabled, true);
+  assert.equal(chats.get('A')[CHAT_RULE_KEY].text, 'rule v2');
+  assert.equal(injected.get(CHAT_RULE_KEY), 'rule v2');
+
+  // Swallowed saveMetadata failure triggers readback mismatch & rolls back in-memory metadata
+  rejectSave = true;
+  await assert.rejects(
+    () => applyChatRule(deps, { enabled: true, text: 'should rollback', expectedChatId: 'A', expectedIntegrity: 'int-A', expectedRevision: 4 }),
+    /未落盘/
+  );
+  assert.equal(context.chatMetadata[CHAT_RULE_KEY].text, 'rule v2');
+  assert.equal(context.chatMetadata[CHAT_RULE_KEY].revision, 4);
+});
+
+test('card-apply.js updates via merge-attributes without tavern_helper, checks freshness, undoes safely, and isolates saveAsNewCard', async () => {
+  const serverCards = new Map([
+    ['orig.png', {
+      name: 'Origin',
+      avatar: 'orig.png',
+      description: 'before',
+      data: {
+        name: 'Origin',
+        description: 'before',
+        tags: ['t1'],
+        character_book: { entries: [{ id: 1, content: 'keep' }] },
+        extensions: { world: 'WB', tavern_helper: { scripts: [{ id: 's1' }] } },
+      },
+    }],
+  ]);
+  const mergePayloads = [];
+  const importCalls = [];
+  let refreshed = 0;
+
+  const context = {
+    characterId: 0,
+    characters: [serverCards.get('orig.png')],
+    name1: 'Player',
+    streamingProcessor: { isGenerating: false },
+    getCurrentChatId: () => 'chat-1',
+    getRequestHeaders: () => ({}),
+    getOneCharacter: async () => { refreshed++; },
+    getCharacters: async () => {},
+  };
+
+  const fetchImpl = async (url, init) => {
+    if (url === '/api/characters/get') {
+      const { avatar_url } = JSON.parse(init.body);
+      return { ok: true, status: 200, json: async () => structuredClone(serverCards.get(avatar_url)) };
+    }
+    if (url === '/api/characters/merge-attributes') {
+      const body = JSON.parse(init.body);
+      mergePayloads.push(body);
+      const card = serverCards.get(body.avatar);
+      if (body.description !== undefined) card.description = body.description;
+      Object.assign(card.data, body.data);
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (url === '/api/characters/import') {
+      importCalls.push(init.body);
+      serverCards.set('Origin_1.png', { name: 'Origin New', avatar: 'Origin_1.png', data: { name: 'Origin New' } });
+      return { ok: true, status: 200, json: async () => ({ file_name: 'Origin_1' }) };
+    }
+    throw new Error('Unexpected fetch ' + url);
+  };
+
+  const undoStore = createCardUndoStore(createMemoryStorage());
+  const deps = { context, fetchImpl, undoStore };
+  const job = { jobId: 'stca-1', owner: { avatar: 'orig.png', cardName: 'Origin' } };
+  const diff = {
+    canApply: true,
+    treeDigest: 'dig-1',
+    fieldDiffs: [{ path: 'data.description', before: 'before', after: 'after', allowed: true, blockedReason: null }],
+  };
+
+  const payload = buildMergePayload('orig.png', diff.fieldDiffs);
+  assert.equal(payload.data.extensions, undefined);
+  assert.equal(payload.description, 'after');
+
+  // Generating blocks write-back
+  context.streamingProcessor.isGenerating = true;
+  await assert.rejects(() => updateOriginalCard(deps, job, diff), /正在生成/);
+  context.streamingProcessor.isGenerating = false;
+
+  // Successful update & readback verification
+  const updated = await updateOriginalCard(deps, job, diff);
+  assert.deepEqual(updated.updatedFields, ['description']);
+  assert.equal(refreshed, 1);
+  assert.equal(mergePayloads[0].data.extensions, undefined);
+  assert.equal(serverCards.get('orig.png').data.extensions.tavern_helper.scripts[0].id, 's1');
+
+  // External edit causes conflict and refuses undo
+  serverCards.get('orig.png').data.description = 'manual edit';
+  const fresh = await checkTargetFreshness(deps, job, {
+    fieldDiffs: [{ path: 'data.description', before: 'after', after: 'v2', allowed: true }],
+  });
+  assert.equal(fresh.ok, false);
+  await assert.rejects(() => undoOriginalCard(deps, 'orig.png'), /已被其他操作修改/);
+
+  // Reset to 'after' and undo cleanly
+  serverCards.get('orig.png').data.description = 'after';
+  serverCards.get('orig.png').description = 'after';
+  await undoOriginalCard(deps, 'orig.png');
+  assert.equal(serverCards.get('orig.png').data.description, 'before');
+
+  // saveAsNewCard omits preserved_name and preserves original card
+  class FakeFormData {
+    constructor() { this.fields = []; }
+    append(k, v) { this.fields.push([k, v]); }
+  }
+  class FakeBlob { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; } }
+  const saved = await saveAsNewCard(
+    { ...deps, FormDataCtor: FakeFormData, BlobCtor: FakeBlob },
+    { exportJob: async () => ({ filename: 'Origin New.png', dataBase64: Buffer.from('png').toString('base64') }) },
+    job,
+    { expectedTreeDigest: 'dig-1', newName: 'Origin New' }
+  );
+  assert.equal(saved.newAvatar, 'Origin_1.png');
+  assert.equal(importCalls[0].fields.some(([k]) => k === 'preserved_name'), false);
+  assert.equal(serverCards.get('orig.png').data.description, 'before');
+});

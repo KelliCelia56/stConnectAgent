@@ -1,0 +1,20 @@
+{
+  "display_name": "改卡 Agent (stConnectAgent)",
+  "author": "KelliCelia56",
+  "homePage": "https://github.com/KelliCelia56/stConnectAgent",
+  "loading_order": 120,
+  "requires": [],
+  "optional": [
+    "JS-Slash-Runner"
+  ],
+  "js": "extension/index.js",
+  "css": "extension/style.css",
+  "version": "0.1.0",
+  "auto_update": false,
+  "minimum_client_version": "1.13.0",
+  "hooks": {
+    "enable": "onEnable",
+    "disable": "onDisable",
+    "clean": "onDisable"
+  }
+}
