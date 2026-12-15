@@ -4,16 +4,26 @@
   right: 16px;
   width: min(560px, calc(100vw - 32px));
   max-height: calc(100vh - 64px);
-  z-index: 9500;
+  max-height: calc(100dvh - 64px);
+  box-sizing: border-box;
+  z-index: 30001;
   display: flex;
   flex-direction: column;
   background: var(--SmartThemeBlurTintColor, rgba(24, 24, 30, 0.96));
+  -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 8px));
+  backdrop-filter: blur(var(--SmartThemeBlurStrength, 8px));
   color: var(--SmartThemeBodyColor, #ececec);
   border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
   border-radius: 10px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   overflow: hidden;
   font-size: 13px;
+}
+
+.stca-panel *,
+.stca-panel *::before,
+.stca-panel *::after {
+  box-sizing: border-box;
 }
 
 .stca-hidden {
@@ -26,6 +36,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .stca-header-top,
@@ -59,6 +70,7 @@
 
 .stca-tabs {
   display: flex;
+  flex-shrink: 0;
   border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
 }
 
@@ -79,7 +91,10 @@
 
 .stca-tab-body {
   padding: 10px 12px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -254,11 +269,31 @@
   margin-top: 4px;
 }
 
+/* ST applies -webkit-transform: translateZ(0) on html, making it the fixed containing block;
+   on mobile html can have height: 0, so inset: 0 / bottom: 0 without explicit height collapses to 2px. */
 @media (max-width: 768px) {
   .stca-panel {
-    inset: 0;
+    top: 0;
+    left: 0;
+    right: auto;
+    bottom: auto;
     width: 100vw;
+    width: 100dvw;
+    max-width: 100vw;
+    max-width: 100dvw;
+    height: 100vh;
+    height: 100dvh;
     max-height: 100vh;
+    max-height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    border: none;
     border-radius: 0;
+  }
+
+  .stca-input,
+  .stca-select,
+  .stca-textarea {
+    font-size: 16px;
   }
 }

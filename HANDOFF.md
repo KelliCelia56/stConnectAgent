@@ -1,6 +1,6 @@
 # stConnectAgent 项目交接文档
 
-> 最后更新：2026-12-15 · 当前阶段：**P1 核心、DSH 进程内插件（`dsh.bundle` + GitHub 地址一键安装）、可选 ST 服务端插件（SSH 隧道/反代）及全部 44 项自动化验证已完成，待真实酒馆与 DSH 桌面端实机验收**
+> 最后更新：2026-12-16 · 当前阶段：**P1 核心、DSH 进程内插件（`dsh.bundle` + 侧边栏配对凭据面板 + GitHub 地址一键安装）、移动端 ST 全屏面板修复、可选 ST 服务端插件（SSH 隧道/反代）及全部 47 项自动化验证已完成，待真实酒馆与 DSH 桌面端实机验收**
 
 本文档面向接手实机验收或后续 P2 开发的工程师或 Agent，汇总仓库当前完整结构、实测环境基线、核心架构决策、已解决的坑与 API 契约。完整产品设计见 [DESIGN.md](./DESIGN.md)，快速安装与 P0 验证指南见 [README.md](./README.md)。
 
@@ -36,8 +36,9 @@
 | [Start-Bridge.cmd](./Start-Bridge.cmd) | Windows 独立桥接守护进程启动入口（无插件回退方案） |
 | [P0-Windows.cmd](./P0-Windows.cmd) | Windows P0 双击总入口（运行 ECC + Explorer + ST + dsh 探针） |
 | [Open-Repository.cmd](./Open-Repository.cmd) | 根据完整 `jobId` 直接用 Windows 资源管理器打开对应任务仓库 |
-| [dsh-plugin/index.mjs](./dsh-plugin/index.mjs) | DSH Cordis 插件入口（导出 `name`、`inject`、`Config` Schemastery schema 与 `ctx.effect` 启停） |
+| [dsh-plugin/index.mjs](./dsh-plugin/index.mjs) | DSH Cordis 插件入口（导出 `name`、`inject`、`Config` Schemastery schema、仅 owner 可访问的 `/api/st-connect-agent/pairing` 路由与 `ctx.effect` 启停） |
 | [dsh-plugin/adapter.mjs](./dsh-plugin/adapter.mjs) | `InProcessDshAdapter`、私有 `pair-token` 自动生成/读取、`resolvePluginConfig`、`startPluginBridge` |
+| [dsh-plugin/client.js](./dsh-plugin/client.js) | 零构建 DSH Web/Desktop 前端扩展（注册左侧栏 `sidebar.panellist`「改卡 Agent」入口，展示状态并一键复制 `pair-token` 与桥接地址） |
 | [dsh-plugin/cordis.patch.yml](./dsh-plugin/cordis.patch.yml) | Bundle 默认 patch 层（注入 `sessionController` 与 `permissionPresets`） |
 | [st-server-plugin/index.mjs](./st-server-plugin/index.mjs) | ST 服务端插件入口（`info`/`init`/`exit`、`/status`、`/tunnel/reconnect`、`/v1/*` 同源反代） |
 | [st-server-plugin/tunnel.mjs](./st-server-plugin/tunnel.mjs) | OpenSSH `ssh -N -L` 隧道托管（参数防注入校验、指数退避重连、进程清理） |
@@ -69,10 +70,10 @@
 | [test/bridge-core.test.mjs](./test/bridge-core.test.mjs) | Bridge 核心、PNG、CORS/安全、两阶段差分与真实 ECC HTTP 生命周期测试（7 项） |
 | [test/dsh-unit.test.mjs](./test/dsh-unit.test.mjs) | 模拟 `dsh` HTTP RPC、Mode C 401 重连、权限闸门拒绝、技能隔离与 `stca-chat-rule` 单测（4 项） |
 | [test/dsh-integration.test.mjs](./test/dsh-integration.test.mjs) | 真实 `dsh 0.3.0-rc.2` Mode A 自托管端到端集成测试（1 项） |
-| [test/dsh-plugin.test.mjs](./test/dsh-plugin.test.mjs) | `dsh-plugin` 配置合并、`pair-token`、缺失 ECC 非致命启动、进程内 Cordis 适配器与 HTTP 生命周期单测（6 项） |
-| [test/dsh-plugin-integration.test.mjs](./test/dsh-plugin-integration.test.mjs) | 真实 `dsh 0.3.0-rc.2` 通过 `--home-patch` 与 Git 仓库 `dsh.bundle` 安装加载进程内插件端到端测试（2 项） |
+| [test/dsh-plugin.test.mjs](./test/dsh-plugin.test.mjs) | `dsh-plugin` 配置合并、`pair-token`、缺失 ECC 启动、`/api/st-connect-agent/pairing`、`client.js` 侧栏注册、进程内适配器与 HTTP 单测（8 项） |
+| [test/dsh-plugin-integration.test.mjs](./test/dsh-plugin-integration.test.mjs) | 真实 `dsh 0.3.0-rc.2` 通过 `--home-patch` 与 Git 仓库 `dsh.bundle` 安装加载进程内插件及前端 bundle / pairing 端到端测试（2 项） |
 | [test/st-server-plugin.test.mjs](./test/st-server-plugin.test.mjs) | ST 服务端插件配置校验、直连/预解析体反代、真实 TCP SSH 转发器测试（3 项） |
-| [test/extension.test.mjs](./test/extension.test.mjs) | 扩展上下文投影、A/B/C/D/E 分支回读回滚、`merge-attributes`、另存新卡及代理模式单测（4 项） |
+| [test/extension.test.mjs](./test/extension.test.mjs) | 扩展上下文投影、A/B/C/D/E 分支回读回滚、`merge-attributes`、另存新卡、代理模式及移动端 CSS 回归单测（5 项） |
 | [probes/](./probes/ecc/README.md) | P0 探针与样本（**未改动**；含 ECC/Explorer 17 项单测与 ST 静态/隔离探针） |
 
 ---
@@ -90,16 +91,16 @@
 
 ### 已通过的自动化与基线验证
 
-- **完整自动化测试（设置 `STCA_DSH_DESKTOP_EXE` 启用真实 `dsh 0.3.0-rc.2` 后运行 `npm test`）**：**44/44 PASS（0 失败，0 跳过）**
+- **完整自动化测试（设置 `STCA_DSH_DESKTOP_EXE` 启用真实 `dsh 0.3.0-rc.2` 后运行 `npm test`）**：**47/47 PASS（0 失败，0 跳过）**
   - P0 辅助单元测试（`probes/explorer/explorer.test.mjs`、`probes/ecc/launcher.test.mjs`）：**17/17 PASS**
   - Bridge 核心与真实 ECC HTTP 生命周期（`test/bridge-core.test.mjs`）：**7/7 PASS**
   - `dsh` 协议、权限闸门、技能隔离与建议解析（`test/dsh-unit.test.mjs`）：**4/4 PASS**
   - Mode A 真实 `dsh 0.3.0-rc.2` + ECC 集成（`test/dsh-integration.test.mjs`）：**1/1 PASS**
-  - DSH 进程内插件单测（`test/dsh-plugin.test.mjs`）：**6/6 PASS**（含缺失 ECC 时正常启动并返回 `eccVersion: null`）
-  - **真实 `dsh 0.3.0-rc.2` 进程内插件端到端集成（`test/dsh-plugin-integration.test.mjs`）**：**2/2 PASS**（覆盖 `--home-patch` 改卡/降权/越界拒写，以及通过 Git 仓库安装 `dsh.bundle` 并无 ECC 启动）
+  - DSH 进程内插件单测（`test/dsh-plugin.test.mjs`）：**8/8 PASS**（含缺失 ECC 启动、`/api/st-connect-agent/pairing` 与 `client.js` 侧栏注册）
+  - **真实 `dsh 0.3.0-rc.2` 进程内插件端到端集成（`test/dsh-plugin-integration.test.mjs`）**：**2/2 PASS**（覆盖 `--home-patch` 改卡/降权/越界拒写，以及通过 Git 仓库安装 `dsh.bundle`、拉取 `/plugins/.../client.js`、鉴权读取 `/api/st-connect-agent/pairing` 并无 ECC 启动）
   - ST Server Plugin 与 SSH 转发器测试（`test/st-server-plugin.test.mjs`）：**3/3 PASS**
-  - SillyTavern 扩展核心与代理模式单测（`test/extension.test.mjs`）：**4/4 PASS**
-- **默认 `npm test`（未设置 `STCA_DSH_DESKTOP_EXE`）**：**41 PASS、0 FAIL、3 SKIP**（三项真实 DSH 集成测试按预期跳过）。
+  - SillyTavern 扩展核心、代理模式与移动端 CSS 回归单测（`test/extension.test.mjs`）：**5/5 PASS**
+- **默认 `npm test`（未设置 `STCA_DSH_DESKTOP_EXE`）**：**44 PASS、0 FAIL、3 SKIP**（三项真实 DSH 集成测试按预期跳过）。
 - **语法与安装脚本冒烟检查**：`node --check` 三个入口（`dsh-plugin/index.mjs`、`st-server-plugin/index.mjs`、`extension/index.js`）通过；三套安装器在临时模拟目录完成安装与 `--uninstall` 清理验证。
 - **SillyTavern 静态与隔离探针（`node probes/st/probe.mjs`）**：12 组已审阅函数 SHA-256 全匹配；A/B/C/D/E 分支隔离与 `injectPrompts` 切换通过；复现宿主 3 条边界行为。
 - **Android P0 基线（此前实机通过）**：`u:r:ksu:s0` 域下原生 `fs.link()`、`node:sqlite`、不带 `--test-storage` 的 `probe.mjs --with-ecc` 及 `127.0.0.1:3080` `/connect` 均通过。
@@ -153,6 +154,7 @@
 
 ### 4.7 SillyTavern `1.19.1` 与扩展安装细节
 - **Git URL 安装 vs 脚本安装**：仓库根目录 [`manifest.json`](./manifest.json)（`js: "extension/index.js"`）支持在酒馆 **Extensions → Install extension** 粘贴仓库 Git URL 安装；本地脚本安装 [`scripts/install-extension.mjs`](./scripts/install-extension.mjs) 支持 `--scope global`（`public/scripts/extensions/third-party/stConnectAgent`）与 `--scope user --user <handle>`（`data/<handle>/extensions/stConnectAgent`）。
+- **SillyTavern 移动端全屏面板修复**：ST `1.19.1` 的 `public/style.css` 对 `html` 设置了 `-webkit-transform: translateZ(0)`，使 `html` 成为 `position: fixed` 的包含块；移动端 `<= 768px` 时 `html` 高度可坍缩为 `0`，导致未显式设置 `height` 的 `inset: 0` 固定层压扁至 `2px`。[`extension/style.css`](./extension/style.css) 现已显式声明 `height: 100vh; height: 100dvh; bottom: auto; z-index: 30001;`。
 - **魔法棒去重与降级**：[`extension/index.js`](./extension/index.js) 在 `#extensionsMenu` 仅挂载唯一 `#stca-wand-menu-item` 并通过 `onEnable`/`onDisable` 清理；缺失 `TavernHelper` 时自动降级至 `context.chat` 与 `context.setExtensionPrompt`。
 - **原卡写回与聊天分支回读**：
   - 「仅此聊天」写入 `chatMetadata.stConnectAgent`（不存 `jobId`/`sessionId`/密钥/路径），调用 `saveMetadata()` 后强制 `POST /api/chats/get` 回读校验 `integrity` / `revision` / `enabled` / `text`，失败自动回滚内存状态（[`extension/lib/chat-rule.js`](./extension/lib/chat-rule.js)）。
@@ -188,10 +190,10 @@
 
 ### 自动化测试（Windows PowerShell / POSIX）
 ```powershell
-# 1. 运行默认套件（41 PASS + 3 SKIP）
+# 1. 运行默认套件（44 PASS + 3 SKIP）
 npm test
 
-# 2. 启用真实桌面端内置 dsh 0.3.0-rc.2 运行全量 44 项（0 SKIP）
+# 2. 启用真实桌面端内置 dsh 0.3.0-rc.2 运行全量 47 项（0 SKIP）
 $env:STCA_DSH_DESKTOP_EXE = '<你的 DeepSeek Harness 目录>\DeepSeek Harness.exe'
 npm test
 

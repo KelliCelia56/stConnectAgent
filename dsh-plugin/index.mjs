@@ -25,18 +25,76 @@ try {
 export { Config };
 
 export function apply(ctx, config = {}) {
+  const state = { status: 'starting', handle: null, error: null };
+
+  function pairingPayload() {
+    if (state.status === 'ready' && state.handle) {
+      return {
+        ok: true,
+        status: 'ready',
+        endpoint: state.handle.endpoint,
+        pairToken: state.handle.pairToken,
+        tokenSource: state.handle.tokenSource,
+        tokenFile: state.handle.tokenFile,
+        error: null
+      };
+    }
+    if (state.status === 'disabled') {
+      return { ok: true, status: 'disabled', endpoint: null, pairToken: null, tokenSource: null, tokenFile: null, error: null };
+    }
+    if (state.status === 'error') {
+      return { ok: false, status: 'error', endpoint: null, pairToken: null, tokenSource: null, tokenFile: null, error: state.error };
+    }
+    return { ok: true, status: 'starting', endpoint: null, pairToken: null, tokenSource: null, tokenFile: null, error: null };
+  }
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['connection'], connCtx => {
+      connCtx.effect(() => {
+        if (typeof connCtx.connection?.fetch?.register !== 'function') return undefined;
+        return connCtx.connection.fetch.register({
+          path: '/api/st-connect-agent/pairing',
+          methods: ['GET'],
+          requestBody: 'buffered',
+          fetch: async () => new Response(JSON.stringify(pairingPayload()), {
+            status: 200,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'no-store'
+            }
+          })
+        });
+      });
+    });
+  }
+
   ctx.effect(() => {
     let disposed = false, handle = null;
     const logger = ctx.logger ?? console;
     const started = startPluginBridge(ctx, config, { logger }).then(h => {
       if (disposed) return h.close();
       handle = h;
+      if (h.disabled) {
+        state.status = 'disabled';
+        state.handle = null;
+        state.error = null;
+      } else {
+        state.status = 'ready';
+        state.handle = h;
+        state.error = null;
+      }
     }).catch(error => {
-      logger.error('[st-connect-agent] failed to start bridge:',
-        redactSecrets(error.message, [config.pairToken, process.env.STCA_PAIR_TOKEN]));
+      const msg = redactSecrets(error.message, [config.pairToken, process.env.STCA_PAIR_TOKEN]);
+      state.status = 'error';
+      state.handle = null;
+      state.error = msg;
+      logger.error('[st-connect-agent] failed to start bridge:', msg);
     });
     return async () => {
       disposed = true;
+      state.status = 'starting';
+      state.handle = null;
+      state.error = null;
       await started.catch(() => {});
       if (handle) await handle.close();
     };

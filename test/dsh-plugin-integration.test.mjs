@@ -235,26 +235,81 @@ test('real DSH installs the repo as a Git dsh.bundle and boots without ECC',
     closed = once(child, 'close');
     closed.catch(() => {});
 
-    let health;
+    let webUrl = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      const m = /http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+/.exec(chunk);
+      if (m) webUrl = m[0];
+    });
+
+    let health, bridgeToken = '';
     const deadline = Date.now() + 40000;
     while (Date.now() < deadline && child.exitCode === null) {
       try {
-        const token = (await readFile(path.join(stateRoot, 'pair-token'), 'utf8')).trim();
+        bridgeToken = (await readFile(path.join(stateRoot, 'pair-token'), 'utf8')).trim();
         const res = await fetch('http://' + loopback + ':' + port + '/v1/health', {
-          headers: { origin: 'http://localhost:8000', authorization: 'Bearer ' + token },
+          headers: { origin: 'http://localhost:8000', authorization: 'Bearer ' + bridgeToken },
           signal: AbortSignal.timeout(1000)
         });
         if (res.ok) {
-          health = await res.json();
-          break;
+          const json = await res.json();
+          if (webUrl) {
+            health = json;
+            break;
+          }
+        } else {
+          await res.body.cancel();
         }
-        await res.body.cancel();
       } catch {}
       await sleep(150);
     }
-    assert.ok(health, 'Git-installed dsh.bundle did not become healthy');
+    assert.ok(health && webUrl, 'Git-installed dsh.bundle did not become healthy');
     assert.equal(health.ok, true);
     assert.equal(health.eccVersion, null);
     assert.equal(health.dsh.mode, 'in-process');
     assert.equal(health.dsh.ready, true);
+    assert.ok((await stat(path.join(pkgDir, 'dsh-plugin/client.js'))).isFile(), 'Missing installed dsh-plugin/client.js');
+
+    const webParsed = new URL(webUrl);
+    const webOrigin = webParsed.origin;
+
+    const unauthRes = await fetch(webOrigin + '/api/st-connect-agent/pairing');
+    assert.ok([401, 403].includes(unauthRes.status), 'Expected unauthenticated pairing request to be rejected');
+    await unauthRes.body.cancel();
+
+    const connectUrl = new URL('/connect', webOrigin);
+    connectUrl.searchParams.set('token', webParsed.searchParams.get('token'));
+    connectUrl.searchParams.set('interactions', 'none');
+    const connectRes = await fetch(connectUrl, { redirect: 'manual' });
+    assert.equal(connectRes.status, 302);
+    await connectRes.body?.cancel();
+    const cookieHeader = connectRes.headers.getSetCookie().find(v => /^dsh-auth-[^=;]+=.[^;]*/.test(v))?.split(';')[0];
+    assert.ok(cookieHeader, 'Missing dsh-auth cookie from /connect');
+
+    const indexRes = await fetch(webOrigin + '/', { headers: { cookie: cookieHeader } });
+    assert.equal(indexRes.status, 200);
+    const indexHtml = await indexRes.text();
+    assert.ok(indexHtml.includes('dsh-st-connect-agent'), 'Web boot graph does not reference dsh-st-connect-agent');
+
+    const bundleMatch = /\/?plugins\/[^"'\s<>]*dsh-st-connect-agent\/client\.js[^"'\s<>]*/.exec(indexHtml);
+    assert.ok(bundleMatch, 'Could not find client.js combo URL in web HTML');
+    const rawPath = bundleMatch[0].replaceAll('&amp;', '&').replaceAll('\\/', '/');
+    const bundlePath = rawPath.startsWith('/') ? rawPath : '/' + rawPath;
+    const bundleRes = await fetch(webOrigin + bundlePath, { headers: { cookie: cookieHeader } });
+    assert.equal(bundleRes.status, 200);
+    const bundleText = await bundleRes.text();
+    assert.ok(bundleText.includes('window.__ModuleLoader__.load'));
+    assert.ok(bundleText.includes('sidebar.panellist'));
+
+    const pairingRes = await fetch(webOrigin + '/api/st-connect-agent/pairing', {
+      headers: { cookie: cookieHeader }
+    });
+    assert.equal(pairingRes.status, 200);
+    assert.ok(pairingRes.headers.get('cache-control')?.includes('no-store'));
+    const pairing = await pairingRes.json();
+    assert.equal(pairing.ok, true);
+    assert.equal(pairing.status, 'ready');
+    assert.equal(pairing.pairToken, bridgeToken);
+    assert.equal(pairing.endpoint, 'http://' + loopback + ':' + port);
+    assert.equal(pairing.tokenFile, path.join(stateRoot, 'pair-token'));
   });

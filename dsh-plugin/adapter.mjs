@@ -156,5 +156,5 @@ export async function startPluginBridge(ctx, rawConfig, { env = process.env, ecc
       server.closeAllConnections();
     });
   }
-  return { server, port, endpoint, tokenFile, tokenSource, close };
+  return { server, port, endpoint, pairToken: token, tokenFile, tokenSource, close };
 }

@@ -27,7 +27,8 @@ https://github.com/KelliCelia56/stConnectAgent
      dsh plugin --profile web add link:<本仓库绝对路径>
      ```
 2. **获取配对凭据（`pair-token`）**：
-   - 插件在回环地址 `127.0.0.1:17381` 监听，首次启动后自动生成 32 字节随机配对凭据并写入私有状态目录（日志仅打印文件路径，不打印凭据内容）：
+   - **推荐（侧边栏一键复制）**：重启或重载 DSH 后，左侧导航栏会出现 **「改卡 Agent」** 按钮，点开即可一键复制 **配对凭据（`pair-token`）** 与 **桥接地址（`http://127.0.0.1:17381`）**。
+   - **本地文件路径备选**：插件在回环地址 `127.0.0.1:17381` 监听，首次启动后自动生成 32 字节随机配对凭据并写入私有状态目录（日志仅打印文件路径，不打印凭据内容）：
      - Windows：`%LOCALAPPDATA%\stConnectAgent\pair-token`
      - Linux / Android：`~/.local/state/stConnectAgent/pair-token`（或 `$XDG_STATE_HOME/stConnectAgent/pair-token`）
    - 也可以在 DSH 插件配置的 `pairToken` 或环境变量 `STCA_PAIR_TOKEN` 中显式指定固定凭据。

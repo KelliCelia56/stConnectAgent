@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import vm from 'node:vm';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createInProcessDshAdapter, ensurePairToken, resolvePluginConfig, startPluginBridge } from '../dsh-plugin/adapter.mjs';
 import { apply } from '../dsh-plugin/index.mjs';
@@ -130,4 +132,103 @@ test('Cordis effect registers a disposer synchronously', async () => {
   assert.equal(typeof dispose, 'function');
   await dispose();
   assert.equal(failed, false);
+});
+
+test('apply registers owner-only /api/st-connect-agent/pairing route when connection is injected', async () => {
+  let registeredRoute = null;
+  let routeDisposed = false;
+  const cleanups = [];
+  const ctx = {
+    logger: { error() {}, info() {}, warn() {} },
+    effect(fn) {
+      const cleanup = fn();
+      if (typeof cleanup === 'function') cleanups.push(cleanup);
+    },
+    inject(deps, cb) {
+      assert.deepEqual(deps, ['connection']);
+      cb({
+        effect(fn) {
+          const cleanup = fn();
+          if (typeof cleanup === 'function') cleanups.push(cleanup);
+        },
+        connection: {
+          fetch: {
+            register(route) {
+              registeredRoute = route;
+              return () => { routeDisposed = true; };
+            }
+          }
+        }
+      });
+    }
+  };
+  apply(ctx, { enabled: false });
+  assert.ok(registeredRoute);
+  assert.equal(registeredRoute.path, '/api/st-connect-agent/pairing');
+  assert.deepEqual(registeredRoute.methods, ['GET']);
+  assert.equal(registeredRoute.requestBody, 'buffered');
+  await Promise.resolve();
+  const res = await registeredRoute.fetch(new Request('http://127.0.0.1/api/st-connect-agent/pairing'));
+  assert.equal(res.status, 200);
+  assert.ok(res.headers.get('cache-control')?.includes('no-store'));
+  assert.deepEqual(await res.json(), {
+    ok: true, status: 'disabled', endpoint: null, pairToken: null, tokenSource: null, tokenFile: null, error: null
+  });
+  for (const cleanup of cleanups) await cleanup();
+  assert.equal(routeDisposed, true);
+});
+
+test('dsh-plugin/client.js registers main and sidebar.panellist slots', async () => {
+  const clientPath = fileURLToPath(new URL('../dsh-plugin/client.js', import.meta.url));
+  const code = await readFile(clientPath, 'utf8');
+  let registered = null;
+  const sandbox = {
+    window: { __ModuleLoader__: { load(entry) { registered = entry; } } },
+    navigator: { language: 'zh-CN' },
+    AbortController,
+    setTimeout,
+    clearTimeout
+  };
+  vm.runInNewContext(code, sandbox, { filename: clientPath });
+  assert.equal(registered?.id, 'dsh-st-connect-agent');
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {},
+    useCallback: fn => fn,
+    useRef: init => ({ current: init })
+  };
+  const mod = registered.factory(spec => {
+    assert.equal(spec, 'react');
+    return fakeReact;
+  });
+  assert.deepEqual([...mod.inject], ['slots']);
+  const entries = [];
+  let disposedCount = 0;
+  const cleanups = [];
+  const mockCtx = {
+    get: name => name === 'locale' ? { language: 'zh-CN' } : undefined,
+    effect(fn) {
+      const cleanup = fn();
+      if (typeof cleanup === 'function') cleanups.push(cleanup);
+    },
+    slots: {
+      inject(_slot, fn) { return fn(); },
+      register(opts, comp) {
+        entries.push({ opts, comp });
+        return () => { disposedCount++; };
+      }
+    }
+  };
+  mod.apply(mockCtx);
+  const mainEntry = entries.find(e => e.opts.name === 'main');
+  const sidebarEntry = entries.find(e => e.opts.name === 'sidebar.panellist');
+  assert.equal(mainEntry?.opts.key, 'st-connect-agent');
+  assert.equal(sidebarEntry?.opts.id, 'st-connect-agent');
+  assert.equal(sidebarEntry?.opts.label(), '改卡 Agent');
+  const iconEl = sidebarEntry.comp({ size: 16 });
+  assert.equal(iconEl.type, 'svg');
+  assert.equal(iconEl.props.width, 16);
+  for (const cleanup of cleanups) cleanup();
+  assert.equal(disposedCount, 2);
 });

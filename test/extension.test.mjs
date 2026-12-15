@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createBridgeApi, isPluginProxyUrl, validateBridgeUrl } from '../extension/lib/api.js';
 import {
   checkCapabilities,
@@ -353,4 +354,17 @@ test('card-apply.js updates via merge-attributes without tavern_helper, checks f
   assert.equal(saved.newAvatar, 'Origin_1.png');
   assert.equal(importCalls[0].fields.some(([k]) => k === 'preserved_name'), false);
   assert.equal(serverCards.get('orig.png').data.description, 'before');
+});
+
+test('extension/style.css sets explicit mobile height and high z-index above ST menus', () => {
+  const css = readFileSync(new URL('../extension/style.css', import.meta.url), 'utf8');
+  const zMatch = /z-index:\s*(\d+)/.exec(css);
+  assert.ok(zMatch && Number(zMatch[1]) >= 30000, 'Expected .stca-panel z-index >= 30000');
+  const mobileIdx = css.indexOf('@media (max-width: 768px)');
+  assert.ok(mobileIdx !== -1, 'Expected @media (max-width: 768px) block');
+  const mobileBlock = css.slice(mobileIdx);
+  assert.ok(/bottom:\s*auto\s*;/.test(mobileBlock));
+  assert.ok(/height:\s*100vh\s*;/.test(mobileBlock));
+  assert.ok(/height:\s*100dvh\s*;/.test(mobileBlock));
+  assert.equal(/inset:\s*0\s*;/.test(mobileBlock), false);
 });

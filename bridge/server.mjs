@@ -163,7 +163,7 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
       const status = typeof dsh?.status === 'function' ? await dsh.status() : dsh?.status;
       let eccVersion = null;
       try { eccVersion = await ecc.probeEcc(); } catch {}
-      return { ok: true, version: '0.1.0', eccVersion, jobsRoot,
+      return { ok: true, version: '0.1.1', eccVersion, jobsRoot,
         dsh: { configured: !!dsh, mode: status?.mode, connected: !!status?.connected,
           ready: !!status?.ready, version: status?.version ?? null, warning: status?.warning,
           reconnectCount: status?.reconnectCount ?? 0 } };

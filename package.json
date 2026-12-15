@@ -1,7 +1,7 @@
 {
   "name": "dsh-st-connect-agent",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "In-process DeepSeek Harness bridge plugin for SillyTavern character card editing (stConnectAgent)",
   "repository": {
     "type": "git",
@@ -21,6 +21,7 @@
   "main": "./dsh-plugin/index.mjs",
   "exports": {
     ".": "./dsh-plugin/index.mjs",
+    "./client": "./dsh-plugin/client.js",
     "./cordis.patch.yml": "./dsh-plugin/cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
@@ -44,6 +45,14 @@
     "manifestVersion": 1,
     "bundle": {
       "patch": "./dsh-plugin/cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
     }
   },
   "engines": {
