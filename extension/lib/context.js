@@ -35,7 +35,8 @@ export function resolveUserScope(context) {
   const handle = context?.accountStorage?.getItem?.('user')
     || context?.name1
     || 'default-user';
-  return String(handle).trim().slice(0, 128) || 'default-user';
+  // Count code points so truncation cannot split an emoji's surrogate pair.
+  return Array.from(String(handle).trim()).slice(0, 128).join('').trimEnd() || 'default-user';
 }
 
 export function readTargetSnapshot(context) {

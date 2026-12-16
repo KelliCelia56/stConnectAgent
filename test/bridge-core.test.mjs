@@ -13,6 +13,7 @@ import { buildCardPng, extractPrimaryCard, splitCardPng } from '../bridge/png.mj
 import { JobStore } from '../bridge/store.mjs';
 import { createBridgeServer } from '../bridge/server.mjs';
 import { createEccRunner } from '../bridge/ecc.mjs';
+import { createBridgeApi } from '../extension/lib/api.js';
 import { resolveRepoSubpath, resolveVerifiedRepo, listRepoTree, scanRepoTree, readRepoFile,
   removeJobRepository } from '../bridge/repository.mjs';
 import { classifyStage1Diff, computeStage2Diff, applyMergePatchToCard, detectNewExecutableMacros,
@@ -141,6 +142,32 @@ test('repository verifies paths, rejects links, paginates UTF-8 and deletes only
   await removeJobRepository(root,'job','repo');
   await stat(outside);
   await assert.rejects(stat(folder));
+});
+
+test('ST client creates and reopens a scoped ECC job with a Unicode nickname via localhost', async t => {
+  const root = await temp(t);
+  const config = loadConfig({ argv: [], env: { STCA_JOBS_ROOT: path.join(root, 'jobs'),
+    STCA_STATE_ROOT: path.join(root, 'state'), STCA_PAIR_TOKEN: randomBytes(32).toString('hex') } });
+  const server = createBridgeServer({ config, store: new JobStore(config.stateRoot), ecc: createEccRunner() });
+  server.listen(0, loopback);
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const bridgeUrl = 'http://localhost:' + server.address().port;
+  const client = userScope => createBridgeApi({
+    getConfig: () => ({ bridgeUrl, pairToken: config.pairToken, userScope }),
+    fetchImpl: (url, init) => fetch(url, { ...init, headers: { ...init.headers, origin } }),
+  });
+  const owner = { userScope: '测试玩家🎲', avatar: 'test.png', cardName: 'Test', chatId: 'test' };
+  const api = client(owner.userScope);
+  assert.ok((await api.health()).ok);
+  const payload = { pngBase64: fixturePng(edge()).toString('base64'), owner };
+  const { jobId } = await api.createJob(payload);
+  assert.deepEqual((await api.listJobs()).jobs.map(job => job.jobId), [jobId]);
+  assert.equal((await client(owner.userScope).getJob(jobId)).jobId, jobId);
+  const other = client('另一位玩家');
+  assert.deepEqual((await other.listJobs()).jobs, []);
+  await assert.rejects(other.getJob(jobId), { status: 403, code: 'scope' });
+  await assert.rejects(other.createJob(payload), { status: 403, code: 'scope' });
 });
 
 test('HTTP real ECC lifecycle, scoped access, refresh, export, Explorer and confirmed deletion', async t => {

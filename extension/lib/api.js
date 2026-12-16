@@ -1,5 +1,16 @@
+import { bytesToBase64 } from './context.js';
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost']);
 const PLUGIN_PROXY_RX = /^\/api\/plugins\/([a-zA-Z0-9_-]+)\/?$/;
+const SCOPE_PREFIX = 'stca:utf8:';
+
+// Fetch headers only accept byte strings. Keep existing ASCII scopes and escape
+// literal prefixed names too, so they cannot alias an encoded user's jobs.
+function wireScope(scope) {
+  if (typeof scope !== 'string' || !scope) return scope;
+  if (/^[\x20-\x7e]+$/.test(scope) && scope === scope.trim() && !scope.startsWith(SCOPE_PREFIX)) return scope;
+  return SCOPE_PREFIX + bytesToBase64(new TextEncoder().encode(scope));
+}
 
 export function isPluginProxyUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return null;
@@ -28,6 +39,8 @@ export function validateBridgeUrl(rawUrl) {
       || url.search || url.hash) {
     throw new Error('桥接服务地址仅允许本机回环 http://127.0.0.1:<port>、http://localhost:<port> 或同源 /api/plugins/<id>');
   }
+  // The bridge binds to IPv4 and requires the literal 127.0.0.1:<port> Host.
+  url.hostname = '127.0.0.1';
   return url.origin;
 }
 
@@ -64,11 +77,14 @@ export function createBridgeApi({ getConfig, getHostHeaders, fetchImpl = globalT
     if (!proxyMode && !token) {
       throw new BridgeApiError('请先填写桥接配对凭据', { status: 401, code: 'missing-token' });
     }
+    if (/[^\x20-\x7e]/.test(token)) {
+      throw new BridgeApiError('配对凭据包含无效字符，请从 DSH 重新复制凭据', { code: 'invalid-token' });
+    }
     const hostHeaders = proxyMode && typeof getHostHeaders === 'function' ? (getHostHeaders() || {}) : {};
     const reqHeaders = {
       ...hostHeaders,
       ...(token ? { Authorization: 'Bearer ' + token } : {}),
-      ...(!omitScope && userScope ? { 'X-STCA-User-Scope': userScope } : {}),
+      ...(!omitScope && userScope ? { 'X-STCA-User-Scope': wireScope(userScope) } : {}),
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...headers,
     };
@@ -116,7 +132,13 @@ export function createBridgeApi({ getConfig, getHostHeaders, fetchImpl = globalT
     models: () => request('GET', '/v1/models'),
     pluginStatus: () => request('GET', '/status', { omitScope: true }),
     tunnelReconnect: () => request('POST', '/tunnel/reconnect', { body: {}, omitScope: true }),
-    createJob: payload => request('POST', '/v1/jobs', { body: payload, timeoutMs: 90000 }),
+    createJob: payload => request('POST', '/v1/jobs', {
+      // The bridge checks the JSON owner against the request header.
+      body: payload?.owner
+        ? { ...payload, owner: { ...payload.owner, userScope: wireScope(payload.owner.userScope) } }
+        : payload,
+      timeoutMs: 90000,
+    }),
     listJobs: params => request('GET', '/v1/jobs' + buildQuery(params)),
     getJob: jobId => request('GET', '/v1/jobs/' + encodeURIComponent(jobId)),
     deleteJob: (jobId, { deleteRepo = false, confirmJobId } = {}) =>

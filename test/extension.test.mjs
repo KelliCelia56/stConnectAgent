@@ -36,7 +36,7 @@ function createMemoryStorage() {
 
 test('api.js enforces loopback bridgeUrl, attaches headers, and formats offline errors', async () => {
   assert.equal(validateBridgeUrl('http://127.0.0.1:17381/'), 'http://127.0.0.1:17381');
-  assert.equal(validateBridgeUrl('http://localhost:17381'), 'http://localhost:17381');
+  assert.equal(validateBridgeUrl('http://localhost:17381'), 'http://127.0.0.1:17381');
   for (const bad of ['https://127.0.0.1:17381', 'http://example.com:17381', 'http://127.0.0.1:17381/v1', 'http://127.0.0.1']) {
     assert.throws(() => validateBridgeUrl(bad));
   }
@@ -50,7 +50,7 @@ test('api.js enforces loopback bridgeUrl, attaches headers, and formats offline 
     },
   });
   await api.health();
-  assert.equal(seen.url, 'http://localhost:17381/v1/health');
+  assert.equal(seen.url, 'http://127.0.0.1:17381/v1/health');
   assert.equal(seen.init.headers.Authorization, 'Bearer tok-abc');
   assert.equal(seen.init.headers['X-STCA-User-Scope'], 'user-a');
 
@@ -59,6 +59,13 @@ test('api.js enforces loopback bridgeUrl, attaches headers, and formats offline 
     fetchImpl: async () => { throw new TypeError('Failed to fetch'); },
   });
   await assert.rejects(() => offlineApi.health(), err => err.isNetwork && /冻结/.test(err.message));
+
+  const badTokenApi = createBridgeApi({
+    getConfig: () => ({ bridgeUrl: 'http://127.0.0.1:17381', pairToken: '复制错了' }),
+    fetchImpl: () => assert.fail('Invalid credentials must not be sent'),
+  });
+  await assert.rejects(() => badTokenApi.health(), err =>
+    !err.isNetwork && err.code === 'invalid-token' && !err.message.includes('复制错了'));
 
   assert.equal(isPluginProxyUrl('/api/plugins/st-connect-agent/'), '/api/plugins/st-connect-agent');
   assert.equal(validateBridgeUrl('/api/plugins/st-connect-agent/'), '/api/plugins/st-connect-agent');
@@ -83,6 +90,37 @@ test('api.js enforces loopback bridgeUrl, attaches headers, and formats offline 
   assert.equal(proxySeen.init.headers.Authorization, undefined);
   await proxyApi.tunnelReconnect();
   assert.equal(proxySeen.url, '/api/plugins/st-connect-agent/tunnel/reconnect');
+});
+
+test('Unicode user scopes survive Fetch headers and match the job owner in direct and proxy modes', async () => {
+  for (const bridgeUrl of ['http://127.0.0.1:17381', '/api/plugins/st-connect-agent']) {
+    let userScope;
+    const api = createBridgeApi({
+      getConfig: () => ({ bridgeUrl, pairToken: 'test', userScope }),
+      fetchImpl: async (url, init) => {
+        // Plain object mocks miss Fetch's ByteString conversion and whitespace trimming.
+        const req = new Request(new URL(url, 'http://localhost:8000'), init);
+        const scope = req.headers.get('X-STCA-User-Scope');
+        assert.match(scope, /^[\x20-\x7e]+$/);
+        assert.ok(scope.length <= 1024);
+        if (req.method === 'POST') assert.equal((await req.json()).owner.userScope, scope);
+        return Response.json({ scope });
+      },
+    });
+    const scopes = new Set();
+    for (const name1 of ['玩家甲', '玩家乙', '🎲玩家', 'a\nb', '角'.repeat(128), 'a'.repeat(127) + '🦊', 'a'.repeat(127) + '🐱']) {
+      userScope = readTargetSnapshot({ name1 }).userScope;
+      const { scope } = await api.health();
+      assert.ok(!scopes.has(scope));
+      scopes.add(scope);
+      const owner = { userScope };
+      assert.equal((await api.createJob({ owner })).scope, scope);
+      assert.equal(owner.userScope, userScope);
+      assert.equal((await api.listJobs()).scope, scope);
+      userScope = scope;
+      assert.notEqual((await api.health()).scope, scope, 'literal encoded-looking names must stay distinct');
+    }
+  }
 });
 
 test('context.js projects strictly 4 fields, supports none/recent/range, and degrades without TavernHelper', () => {
