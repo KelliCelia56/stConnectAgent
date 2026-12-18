@@ -2,7 +2,7 @@ import path from 'node:path';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { loadConfig } from '../bridge/config.mjs';
+import { loadConfig, resolveConfigPath } from '../bridge/config.mjs';
 import { resolveJobStorage } from '../bridge/storage.mjs';
 import { JobStore } from '../bridge/store.mjs';
 import { createEccRunner } from '../bridge/ecc.mjs';
@@ -20,7 +20,7 @@ export function resolvePluginConfig(rawConfig = {}, env = process.env) {
     if (rawConfig[key] != null && rawConfig[key] !== '') config[key] = rawConfig[key];
   }
   for (const key of ['jobsRoot', 'stateRoot', 'pairTokenFile', 'skillsDir', 'androidStorageRoot']) {
-    if (config[key]) config[key] = path.resolve(config[key]);
+    if (config[key]) config[key] = resolveConfigPath(config[key]);
   }
   if (rawConfig.jobsRoot) config.autoJobsRoot = false;
   if (rawConfig.port != null && rawConfig.port !== '') config.autoPort = false;

@@ -44,7 +44,9 @@ test('Android URI targets exactly the public folder', () => {
     assert.equal(androidUri('/data/data/com.termux/files/home/sdcard/jobs/ID/' + title, {
         STCA_ANDROID_STORAGE_ROOT: '/data/data/com.termux/files/home/sdcard',
     }), 'content://com.android.externalstorage.documents/document/primary%3Ajobs%2FID%2FP0%20%E6%98%9F%E5%9B%BE%E9%A6%86');
-    assert.throws(() => androidUri('/data/data/com.termux/files/home/sdcard/jobs/ID/' + title, {}), /STCA_ANDROID_STORAGE_ROOT/);
+    assert.equal(androidUri('/data/data/com.termux/files/home/sdcard/jobs/ID', {}), androidUri('/storage/emulated/0/jobs/ID'));
+    assert.equal(androidUri('/sdcard/jobs/ID', {}), androidUri('/storage/emulated/0/jobs/ID'));
+    assert.throws(() => androidUri('/sdcard-other/jobs/ID', {}));
     assert.throws(() => androidUri('/data/data/com.termux/files/home/sdcard/jobs/ID', { STCA_ANDROID_STORAGE_ROOT: '/' }));
     assert.throws(() => androidUri('/data/data/com.termux/files/home/sdcard/../etc/passwd', {
         STCA_ANDROID_STORAGE_ROOT: '/data/data/com.termux/files/home/sdcard',

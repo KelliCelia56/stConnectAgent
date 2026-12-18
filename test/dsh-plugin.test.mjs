@@ -96,7 +96,7 @@ test('Ubuntu on Android uses its own HOME and keeps explicit job directories aut
   const { stateRoot, jobsRoot } = await tempConfig(t);
   const env = { ANDROID_ROOT: '/system', ANDROID_DATA: '/data' };
   const home = path.join(path.dirname(stateRoot), 'uroot');
-  const options = { platform: 'linux', home, env };
+  const options = { platform: 'linux', home, env, sharedRoots: [] };
   const config = resolvePluginConfig({}, env);
   const storage = await resolveJobStorage(config, options);
   assert.equal(storage.jobsRoot, path.join(home, 'charactercards', 'stConnectAgent', 'jobs'));
@@ -108,6 +108,33 @@ test('Ubuntu on Android uses its own HOME and keeps explicit job directories aut
   const denied = async () => { throw Object.assign(Error('denied'), { code: 'EACCES' }); };
   await assert.rejects(resolveJobStorage(override, { ...options, platform: 'android', probe: denied }), { code: 'EACCES' });
   assert.equal((await resolveJobStorage(override, options)).jobsRoot, override.jobsRoot);
+});
+
+test('Termux and PRoot translate both directions between shared paths without changing the subtree', async t => {
+  const { stateRoot } = await tempConfig(t);
+  const home = await realpath(path.dirname(stateRoot));
+  const roots = [path.join(home, 'storage', 'emulated', '0'), path.join(home, 'sdcard')];
+  for (const root of roots) await mkdir(root, { recursive: true });
+  for (const platform of ['android', 'linux']) {
+    const env = { ANDROID_ROOT: '/system', ANDROID_DATA: '/data' };
+    for (const requested of roots) {
+      const usable = roots.find(root => root !== requested);
+      const config = resolvePluginConfig({
+        jobsRoot: path.join(requested, '卡片', 'my jobs'),
+        skillsDir: path.join(requested, 'skills'),
+      }, env);
+      const options = { platform, env, home, sharedRoots: roots, probe: async dir => {
+        if (dir.startsWith(requested + path.sep)) throw Object.assign(Error('offline'), { code: 'ENOTCONN' });
+      } };
+      const chosen = await resolveJobStorage(config, options);
+      assert.equal(chosen.jobsRoot, path.join(usable, '卡片', 'my jobs'));
+      assert.equal(chosen.androidStorageRoot, usable);
+      assert.equal(chosen.skillsDir, path.join(usable, 'skills'));
+      await assert.rejects(resolveJobStorage(config, { ...options, sharedRoots: [requested] }), { code: 'ENOTCONN' });
+      const other = requested + '-other';
+      assert.equal((await resolveJobStorage({ ...config, jobsRoot: other }, options)).jobsRoot, other);
+    }
+  }
 });
 
 test('an old DSH controller cannot report a ready bridge without the required permission and turn APIs', async t => {

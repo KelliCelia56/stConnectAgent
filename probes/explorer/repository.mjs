@@ -107,9 +107,8 @@ export function androidLogicalPath(folder, env = process.env) {
         const mappedRel = tryRoot(resolved);
         if (mappedRel) return path.posix.join(ANDROID_PRIMARY_ROOT, mappedRel);
     }
-    if (folder.startsWith(TERMUX_SDCARD_PREFIX) || cleanFolder.startsWith(TERMUX_SDCARD_PREFIX)) {
-        throw new Error('目录位于 Termux 绑定挂载路径，请设置 STCA_ANDROID_STORAGE_ROOT=/data/data/com.termux/files/home/sdcard');
-    }
+    const alias = tryRoot('/sdcard') ?? tryRoot(TERMUX_SDCARD_PREFIX);
+    if (alias) return path.posix.join(ANDROID_PRIMARY_ROOT, alias);
     throw new Error('目录不在 Android 主共享存储');
 }
 

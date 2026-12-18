@@ -11,7 +11,7 @@ node .\probes\explorer\run.mjs --root 'D:\charactercards\stConnectAgent\jobs' '<
 - 默认只定位目录并以真实回环请求验证桥接路由，不启动应用。加 `--open` 才发起系统打开请求。`--open --direct` 跳过 HTTP，适用于手动按 ID 打开。
 - `node probes/explorer/run.mjs --serve` 在当前 Windows 桌面监听 `127.0.0.1:17381`。仅用于提前联调浏览器入口，正常 P0 检查无需单独启动。默认允许的来源是 `http://127.0.0.1:8000`，可用 `--origin` 指定单个或逗号分隔的多个精确来源（如 `http://127.0.0.1:8000,http://localhost:8000`）。终端显示临时配对码，关闭进程后失效。
 - 请求为 `POST /v1/explorer/open`，使用 `Authorization: Bearer <配对码>`、`Content-Type: application/json` 和正文 `{"jobId":"完整任务ID"}`。该服务不接收自定义路径、程序或命令。P0 面向本机单用户，P1 接入酒馆前还需对任务归属作校验。
-- 安卓下默认使用共享存储。若仓库位于 Termux bind mount 目录（如 `/data/data/com.termux/files/home/sdcard/...`），需设置 `STCA_ANDROID_STORAGE_ROOT=/data/data/com.termux/files/home/sdcard` 将其映射回 `primary:` 文档 URI；可选设置 `STCA_ANDROID_FILE_MANAGER=<包名>`（如 `me.zhanghai.android.files`）指定处理 `vnd.android.document/directory` 的文件管理器。实测显示 `com.google.android.documentsui` 与 Material Files (`me.zhanghai.android.files`) 声明了该目录 Intent，而 MT 管理器 (`bin.mt.plus`) 与小米文件管理未声明，因此不会出现在标准目录选择器中。
+- 安卓下默认使用共享存储。探针将 `/storage/emulated/0`、`/sdcard` 和 `/data/data/com.termux/files/home/sdcard` 下的仓库统一映射到 `primary:` 文档 URI。其他绑定挂载位置可以用 `STCA_ANDROID_STORAGE_ROOT` 指定。可选设置 `STCA_ANDROID_FILE_MANAGER=<包名>`（如 `me.zhanghai.android.files`）指定处理 `vnd.android.document/directory` 的文件管理器。实测显示 `com.google.android.documentsui` 与 Material Files (`me.zhanghai.android.files`) 声明了该目录 Intent，而 MT 管理器 (`bin.mt.plus`) 与小米文件管理未声明，因此不会出现在标准目录选择器中。
 
 ## 判断标准
 
