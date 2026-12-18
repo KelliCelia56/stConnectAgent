@@ -20,6 +20,7 @@ import {
   buildMergePayload,
   checkTargetFreshness,
   createCardUndoStore,
+  exportCardFile,
   saveAsNewCard,
   undoOriginalCard,
   updateOriginalCard,
@@ -385,13 +386,29 @@ test('card-apply.js updates via merge-attributes without tavern_helper, checks f
   class FakeBlob { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; } }
   const saved = await saveAsNewCard(
     { ...deps, FormDataCtor: FakeFormData, BlobCtor: FakeBlob },
-    { exportJob: async () => ({ filename: 'Origin New.png', dataBase64: Buffer.from('png').toString('base64') }) },
+    { exportJob: async (id, body) => {
+      assert.deepEqual(body.selectedFields, ['data.description']);
+      return { filename: 'Origin New.png', dataBase64: Buffer.from('png').toString('base64') };
+    } },
     job,
-    { expectedTreeDigest: 'dig-1', newName: 'Origin New' }
+    { expectedTreeDigest: 'dig-1', newName: 'Origin New', selectedFields: ['data.description'] }
   );
   assert.equal(saved.newAvatar, 'Origin_1.png');
   assert.equal(importCalls[0].fields.some(([k]) => k === 'preserved_name'), false);
   assert.equal(serverCards.get('orig.png').data.description, 'before');
+});
+
+test('file export honors the same set of reviewed fields as card writeback', async () => {
+  const selectedFields = ['data.personality'];
+  for (const format of ['png', 'json']) {
+    const api = { exportJob: async (id, body) => {
+      assert.equal(id, 'job');
+      assert.deepEqual(body, { format, selectedFields, expectedTreeDigest: 'test' });
+      return { filename: 'sample.' + format, dataBase64: 'QQ==' };
+    } };
+    await exportCardFile(api, { jobId: 'job' }, { format, selectedFields, expectedTreeDigest: 'test' },
+      result => assert.equal(result.filename, 'sample.' + format));
+  }
 });
 
 test('extension/style.css sets explicit mobile height and high z-index above ST menus', () => {

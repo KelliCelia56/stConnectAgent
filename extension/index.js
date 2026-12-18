@@ -2,11 +2,11 @@ import { createBridgeApi, isPluginProxyUrl } from './lib/api.js';
 import { checkCapabilities, collectChatMessages, exportCharacterPngBase64, readTargetSnapshot, readWorldbookBindings } from './lib/context.js';
 import { applyChatRule, createChatRuleStore, getChatRuleUndoState, syncChatRuleInjection, undoChatRule } from './lib/chat-rule.js';
 import { checkTargetFreshness, createCardUndoStore, exportCardFile, saveAsNewCard, undoOriginalCard, updateOriginalCard } from './lib/card-apply.js';
+import { conversationKey, createSession, createTabStorage, matchesTarget } from './lib/session.js';
 import { mountPanel } from './lib/ui.js';
 
 const EXTENSION_KEY = 'stConnectAgent';
 const WAND_ITEM_ID = 'stca-wand-menu-item';
-const TOKEN_STORAGE_KEY = 'stca.pairToken';
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:17381';
 
 function getContextSafe() {
@@ -23,11 +23,12 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
   const injectionState = { handle: null };
   const undoStore = createChatRuleStore();
   const cardUndoStore = createCardUndoStore();
-  const chatJobBindings = new Map();
+  const storage = createTabStorage();
   let observer = null;
   let unsubscribers = [];
   let panel = null;
-  let activeJob = null;
+  let connection = { status: 'idle' };
+  let checkId = 0;
   let modelsCache = null;
   let pluginStatusCache = null;
 
@@ -43,11 +44,9 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
     const settings = getSettings();
     const ctx = getContextSafe() ?? stGlobal?.getContext?.();
     const snap = readTargetSnapshot(ctx);
-    let pairToken = '';
-    try { pairToken = globalThis.sessionStorage?.getItem(TOKEN_STORAGE_KEY) || ''; } catch { /* Ignore */ }
     return {
       bridgeUrl: settings.bridgeUrl || DEFAULT_BRIDGE_URL,
-      pairToken,
+      pairToken: storage.get('pairToken'),
       userScope: snap.userScope,
     };
   }
@@ -58,12 +57,7 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
       settings.bridgeUrl = bridgeUrl.trim();
       getContextSafe()?.saveSettingsDebounced?.();
     }
-    if (typeof pairToken === 'string') {
-      try {
-        if (pairToken.trim()) globalThis.sessionStorage?.setItem(TOKEN_STORAGE_KEY, pairToken.trim());
-        else globalThis.sessionStorage?.removeItem(TOKEN_STORAGE_KEY);
-      } catch { /* Ignore */ }
-    }
+    if (typeof pairToken === 'string') storage.set('pairToken', pairToken.trim());
   }
 
   const api = createBridgeApi({
@@ -71,8 +65,49 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
     getHostHeaders: () => getContextSafe()?.getRequestHeaders?.() ?? {},
   });
 
-  function chatKey(snapshot) {
-    return `${snapshot.userScope}::${snapshot.avatar || ''}::${snapshot.chatId || ''}`;
+  const snapshot = () => readTargetSnapshot(getDeps().context);
+  const session = createSession({
+    api, storage, getSnapshot: snapshot, onChange: refreshUiState,
+    getKey: () => conversationKey(getConfig().bridgeUrl, snapshot()),
+  });
+
+  async function connect(cfg) {
+    if (cfg) saveConnectionConfig(cfg);
+    const id = ++checkId;
+    const { bridgeUrl, pairToken } = getConfig();
+    const proxy = isPluginProxyUrl(bridgeUrl);
+    modelsCache = pluginStatusCache = null;
+    connection = { status: proxy || pairToken ? 'checking' : 'idle' };
+    refreshUiState();
+    if (connection.status === 'idle') {
+      if (cfg) throw new Error('请先填写桥接配对凭据');
+      return;
+    }
+    try {
+      if (proxy) {
+        const status = await api.pluginStatus().catch(() => null);
+        if (id !== checkId) return;
+        pluginStatusCache = status;
+      }
+      const health = await api.health();
+      if (id !== checkId) return;
+      connection = { status: health.dsh?.ready ? 'ready' : 'waiting', health };
+      refreshUiState();
+    } catch (error) {
+      if (id !== checkId) return;
+      connection = { status: 'error', error: error.message };
+      refreshUiState();
+      throw error;
+    }
+    // A slow model catalogue should not delay restoring the active conversation.
+    void api.models().then(models => {
+      if (id !== checkId) return;
+      modelsCache = models;
+      refreshUiState();
+    }).catch(() => {});
+    await session.restore();
+    if (id !== checkId) return;
+    return connection.health;
   }
 
   function getDeps() {
@@ -91,18 +126,21 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
     };
   }
 
-  async function refreshUiState() {
+  function refreshUiState() {
     if (!panel) return;
     const deps = getDeps();
     const capabilities = checkCapabilities(stGlobal ?? globalThis.SillyTavern, getHelperSafe() ?? helperGlobal);
     const snapshot = readTargetSnapshot(deps.context);
     const chatUndo = getChatRuleUndoState(deps);
     const cardUndo = snapshot.avatar ? cardUndoStore.get(snapshot.avatar) : null;
+    session.sync();
     panel.render({
+      ...session.state,
+      connection,
+      targetMatches: !session.job || matchesTarget(session.job, snapshot),
       capabilities,
       snapshot,
       config: getConfig(),
-      job: activeJob,
       models: modelsCache,
       pluginStatus: pluginStatusCache,
       canUndoChatRule: Boolean(chatUndo),
@@ -161,155 +199,81 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
     on(types.CHAT_CHANGED, async () => {
       const deps = getDeps();
       syncChatRuleInjection(deps);
-      const snap = readTargetSnapshot(deps.context);
-      const boundJobId = chatJobBindings.get(chatKey(snap));
-      if (boundJobId) {
-        try { activeJob = await api.getJob(boundJobId); } catch { /* Keep current view */ }
-      } else {
-        activeJob = null;
-      }
-      await refreshUiState();
+      refreshUiState();
+      if (panel?.isOpen() && connection.health) await panel.restore();
     });
     for (const evt of [types.CHARACTER_EDITED, types.GENERATION_STARTED, types.GENERATION_ENDED, types.GENERATION_STOPPED]) {
       on(evt, () => { void refreshUiState(); });
     }
   }
 
+  async function createJob({ messages: contextMessages }, check) {
+    const deps = getDeps();
+    const snap = readTargetSnapshot(deps.context);
+    if (!snap.hasCharacter || !snap.avatar) throw new Error('请先选择一张角色卡');
+    const pngBase64 = await exportCharacterPngBase64(deps.context, snap.avatar);
+    check();
+    const worldbooks = readWorldbookBindings(deps.context, deps.helper);
+    return api.createJob({
+      pngBase64,
+      owner: {
+        userScope: snap.userScope,
+        avatar: snap.avatar,
+        cardName: snap.cardName,
+        chatId: snap.chatId || 'default',
+        ...(snap.integrity ? { integrity: snap.integrity } : {}),
+        ruleRevision: snap.ruleRevision,
+      },
+      contextMessages,
+      worldbooks,
+    });
+  }
+
+  async function audited(action, perform) {
+    const jobId = session.job?.jobId;
+    const result = await perform();
+    if (jobId) {
+      try { await api.audit(jobId, { action, ok: true }); } catch { /* Non-fatal */ }
+    }
+    refreshUiState();
+    return result;
+  }
+
   function bindPanelActions() {
     if (panel) return;
     panel = mountPanel({
-      onSaveConnection: async cfg => {
-        saveConnectionConfig(cfg);
-        if (isPluginProxyUrl(cfg.bridgeUrl)) {
-          try { pluginStatusCache = await api.pluginStatus(); } catch { pluginStatusCache = null; }
-        } else {
-          pluginStatusCache = null;
-        }
-        const health = await api.health();
-        try { modelsCache = await api.models(); } catch { modelsCache = null; }
-        await refreshUiState();
-        return health;
-      },
+      storage,
+      onConnect: connect,
+      onRestore: session.restore,
+      onNew: session.clear,
+      onSelectJob: id => session.load(id),
+      onRetryWait: session.poll,
+      onCancelTurn: session.cancel,
       onTunnelReconnect: async () => {
         pluginStatusCache = await api.tunnelReconnect();
-        await refreshUiState();
+        refreshUiState();
         return pluginStatusCache;
       },
       onCollectPreview: opts => {
         const deps = getDeps();
         return collectChatMessages(deps.context, deps.helper, opts);
       },
-      onCreateJob: async ({ contextMessages }) => {
-        const deps = getDeps();
-        const snap = readTargetSnapshot(deps.context);
-        if (!snap.hasCharacter || !snap.avatar) throw new Error('请先选择一张角色卡');
-        const pngBase64 = await exportCharacterPngBase64(deps.context, snap.avatar);
-        const worldbooks = readWorldbookBindings(deps.context, deps.helper);
-        const job = await api.createJob({
-          pngBase64,
-          owner: {
-            userScope: snap.userScope,
-            avatar: snap.avatar,
-            cardName: snap.cardName,
-            chatId: snap.chatId || 'default',
-            ...(snap.integrity ? { integrity: snap.integrity } : {}),
-            ruleRevision: snap.ruleRevision,
-          },
-          contextMessages,
-          worldbooks,
-        });
-        activeJob = job;
-        chatJobBindings.set(chatKey(snap), job.jobId);
-        await refreshUiState();
-        return job;
-      },
-      onSelectJob: async jobId => {
-        activeJob = await api.getJob(jobId);
-        const snap = readTargetSnapshot(getDeps().context);
-        if (snap.hasCharacter && activeJob?.owner?.avatar === snap.avatar && activeJob?.owner?.chatId === snap.chatId) {
-          chatJobBindings.set(chatKey(snap), jobId);
-        }
-        await refreshUiState();
-        return activeJob;
-      },
-      onSendPrompt: async body => {
-        if (!activeJob) throw new Error('请先新建或选择一个任务');
-        const res = await api.chatSend(activeJob.jobId, body);
-        activeJob = await api.getJob(activeJob.jobId);
-        await refreshUiState();
-        return res;
-      },
-      onWaitTurn: async body => {
-        if (!activeJob) return null;
-        const res = await api.chatWait(activeJob.jobId, body);
-        activeJob = await api.getJob(activeJob.jobId);
-        await refreshUiState();
-        return res;
-      },
-      onCancelTurn: async () => {
-        if (!activeJob) return null;
-        const res = await api.chatCancel(activeJob.jobId);
-        activeJob = await api.getJob(activeJob.jobId);
-        await refreshUiState();
-        return res;
-      },
-      onSelectModel: async body => {
-        if (!activeJob) throw new Error('请先新建或选择一个任务');
-        return api.chatModel(activeJob.jobId, body);
-      },
-      onApplyChatRule: async opts => {
-        const res = await applyChatRule(getDeps(), opts);
-        if (activeJob) {
-          try { await api.audit(activeJob.jobId, { action: 'apply', ok: true }); } catch { /* Non-fatal */ }
-        }
-        await refreshUiState();
-        return res;
-      },
-      onUndoChatRule: async () => {
-        const res = await undoChatRule(getDeps());
-        if (activeJob) {
-          try { await api.audit(activeJob.jobId, { action: 'rollback', ok: true }); } catch { /* Non-fatal */ }
-        }
-        await refreshUiState();
-        return res;
-      },
-      onRefreshDiff: async () => {
-        if (!activeJob) throw new Error('未选择任务');
-        const diff = await api.refreshDiff(activeJob.jobId);
-        activeJob = await api.getJob(activeJob.jobId);
-        await refreshUiState();
-        return diff;
-      },
+      onSubmit: args => session.submit({ ...args, create: createJob }),
+      onApplyChatRule: opts => audited('apply', () => applyChatRule(getDeps(), opts)),
+      onUndoChatRule: () => audited('rollback', () => undoChatRule(getDeps())),
+      onRefreshDiff: session.refreshDiff,
       onCheckFreshness: async selectedFields => {
-        if (!activeJob) throw new Error('未选择任务');
-        return checkTargetFreshness(getCardDeps(), activeJob, activeJob.diff, selectedFields);
+        if (!session.job) throw new Error('未选择任务');
+        return checkTargetFreshness(getCardDeps(), session.job, session.job.diff, selectedFields);
       },
-      onUpdateOriginalCard: async selectedFields => {
-        if (!activeJob) throw new Error('未选择任务');
-        const res = await updateOriginalCard(getCardDeps(), activeJob, activeJob.diff, selectedFields);
-        try { await api.audit(activeJob.jobId, { action: 'apply', ok: true }); } catch { /* Non-fatal */ }
-        await refreshUiState();
-        return res;
-      },
-      onUndoOriginalCard: async () => {
-        const snap = readTargetSnapshot(getDeps().context);
-        const res = await undoOriginalCard(getCardDeps(), snap.avatar);
-        if (activeJob) {
-          try { await api.audit(activeJob.jobId, { action: 'rollback', ok: true }); } catch { /* Non-fatal */ }
-        }
-        await refreshUiState();
-        return res;
-      },
-      onSaveAsNewCard: async opts => {
-        if (!activeJob) throw new Error('未选择任务');
-        const res = await saveAsNewCard(getCardDeps(), api, activeJob, {
-          expectedTreeDigest: activeJob.diff.treeDigest,
+      onUpdateOriginalCard: fields => audited('apply', () =>
+        updateOriginalCard(getCardDeps(), session.job, session.job.diff, fields)),
+      onUndoOriginalCard: () => audited('rollback', () => undoOriginalCard(getCardDeps(), snapshot().avatar)),
+      onSaveAsNewCard: opts => audited('save', () =>
+        saveAsNewCard(getCardDeps(), api, session.job, {
+          expectedTreeDigest: session.job.diff.treeDigest,
           ...opts,
-        });
-        try { await api.audit(activeJob.jobId, { action: 'save', ok: true }); } catch { /* Non-fatal */ }
-        await refreshUiState();
-        return res;
-      },
+        })),
       onOpenNewCard: async avatar => {
         const ctx = getDeps().context;
         const idx = ctx?.characters?.findIndex?.(c => c.avatar === avatar);
@@ -317,23 +281,19 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
           await ctx.selectCharacterById(idx);
         }
       },
-      onExportFile: async opts => {
-        if (!activeJob) throw new Error('未选择任务');
-        const res = await exportCardFile(api, activeJob, {
-          expectedTreeDigest: activeJob.diff.treeDigest,
+      onExportFile: opts => audited('export', () =>
+        exportCardFile(api, session.job, {
+          expectedTreeDigest: session.job.diff.treeDigest,
           ...opts,
-        });
-        try { await api.audit(activeJob.jobId, { action: 'export', ok: true }); } catch { /* Non-fatal */ }
-        return res;
-      },
-      onListTree: async (relPath = '') => api.repoTree(activeJob.jobId, { path: relPath }),
-      onReadFile: async (relPath, offset = 0) => api.repoFile(activeJob.jobId, { path: relPath, offset }),
+        })),
+      onListTree: async (relPath = '') => api.repoTree(session.job.jobId, { path: relPath }),
+      onReadFile: async (relPath, offset = 0) => api.repoFile(session.job.jobId, { path: relPath, offset }),
       onOpenExplorer: async jobId => api.openExplorer(jobId),
       onListJobs: async q => api.listJobs(q ? { q } : {}),
       onDeleteJob: async (jobId, opts) => {
         const res = await api.deleteJob(jobId, opts);
-        if (activeJob?.jobId === jobId) activeJob = null;
-        await refreshUiState();
+        if (session.job?.jobId === jobId) session.clear();
+        refreshUiState();
         return res;
       },
     });
@@ -364,6 +324,8 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
     if (typeof document !== 'undefined') {
       document.getElementById(WAND_ITEM_ID)?.remove();
     }
+    checkId++;
+    session.reset();
     panel?.destroy();
     panel = null;
   }

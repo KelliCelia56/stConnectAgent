@@ -245,7 +245,7 @@ export function base64ToUint8Array(base64) {
   return bytes;
 }
 
-export async function saveAsNewCard(deps, api, job, { expectedTreeDigest, newName } = {}) {
+export async function saveAsNewCard(deps, api, job, { expectedTreeDigest, newName, selectedFields } = {}) {
   const { context, fetchImpl = globalThis.fetch, FormDataCtor = globalThis.FormData, BlobCtor = globalThis.Blob } = deps;
   const snapshot = readTargetSnapshot(context);
   assertCardWritable(snapshot);
@@ -254,6 +254,7 @@ export async function saveAsNewCard(deps, api, job, { expectedTreeDigest, newNam
   const exported = await api.exportJob(job.jobId, {
     format: 'png',
     expectedTreeDigest,
+    selectedFields,
     ...(newName && newName.trim() ? { newName: newName.trim() } : {}),
   });
 
@@ -295,10 +296,11 @@ export async function saveAsNewCard(deps, api, job, { expectedTreeDigest, newNam
   return { newAvatar, name: newName?.trim() || job.owner.cardName };
 }
 
-export async function exportCardFile(api, job, { format = 'png', expectedTreeDigest, newName } = {}, downloadFn) {
+export async function exportCardFile(api, job, { format = 'png', expectedTreeDigest, newName, selectedFields } = {}, downloadFn) {
   const exported = await api.exportJob(job.jobId, {
     format,
     expectedTreeDigest,
+    selectedFields,
     ...(newName && newName.trim() ? { newName: newName.trim() } : {}),
   });
   const bytes = base64ToUint8Array(exported.dataBase64);
