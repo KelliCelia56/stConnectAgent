@@ -3,6 +3,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { loadConfig } from '../bridge/config.mjs';
+import { resolveJobStorage } from '../bridge/storage.mjs';
 import { JobStore } from '../bridge/store.mjs';
 import { createEccRunner } from '../bridge/ecc.mjs';
 import { createChatRunner } from '../bridge/runner.mjs';
@@ -21,6 +22,8 @@ export function resolvePluginConfig(rawConfig = {}, env = process.env) {
   for (const key of ['jobsRoot', 'stateRoot', 'pairTokenFile', 'skillsDir', 'androidStorageRoot']) {
     if (config[key]) config[key] = path.resolve(config[key]);
   }
+  if (rawConfig.jobsRoot) config.autoJobsRoot = false;
+  if (rawConfig.port != null && rawConfig.port !== '') config.autoPort = false;
   config.origins = parseAllowedOrigins(config.origins);
   config.port = Number(config.port);
   config.maxUploadBytes = Number(config.maxUploadBytes);
@@ -132,6 +135,13 @@ export function createInProcessDshAdapter(ctx, { version = null } = {}) {
 export async function startPluginBridge(ctx, rawConfig, { env = process.env, ecc, launchExplorerFn, logger = console } = {}) {
   const config = resolvePluginConfig(rawConfig, env);
   if (config.enabled === false) return { disabled: true, close: async () => {} };
+  // Older hosts expose page()/follow() and set(session, name), but cannot
+  // confirm the requested permission preset or wait for a turn via this API.
+  if ((ctx.sessionController && typeof ctx.sessionController.wait !== 'function') ||
+      (ctx.permissionPresets && typeof ctx.permissionPresets.setPreset !== 'function')) {
+    throw Error('incompatible-dsh-api');
+  }
+  Object.assign(config, await resolveJobStorage(config, { env }));
   const { token, source: tokenSource, tokenFile } = await ensurePairToken({
     ...config, pairToken: rawConfig?.pairToken, envToken: env.STCA_PAIR_TOKEN
   });
@@ -143,9 +153,16 @@ export async function startPluginBridge(ctx, rawConfig, { env = process.env, ecc
   const runner = createChatRunner({ config, store, dshManager: dsh, refreshJobDiff: id => server.refreshJobDiff(id) });
   const server = createBridgeServer({ config, store, ecc, dsh, runner, stageWorkspaceFn: stageJobWorkspace,
     ...(launchExplorerFn && { launchExplorerFn }) });
-  const listening = once(server, 'listening');
-  server.listen(config.port, loopback);
-  await listening;
+  // Independently installed DSH profiles can share a loopback network. Only
+  // try neighbouring ports when the user did not explicitly pin one.
+  for (let offset = 0; ; offset++) {
+    const listening = once(server, 'listening');
+    server.listen(config.port + offset, loopback);
+    try { await listening; break; }
+    catch (error) {
+      if (error.code !== 'EADDRINUSE' || !config.autoPort || offset >= 9) throw error;
+    }
+  }
   const { port } = server.address();
   const endpoint = 'http://' + loopback + ':' + port;
   (logger.info ?? logger.log)?.call(logger, '[st-connect-agent] Listening at', endpoint, 'Pair token file', tokenFile);
@@ -156,5 +173,6 @@ export async function startPluginBridge(ctx, rawConfig, { env = process.env, ecc
       server.closeAllConnections();
     });
   }
-  return { server, port, endpoint, pairToken: token, tokenFile, tokenSource, close };
+  const storage = config.storageMode && { mode: config.storageMode, jobsRoot: config.jobsRoot };
+  return { server, port, endpoint, pairToken: token, tokenFile, tokenSource, storage, close };
 }

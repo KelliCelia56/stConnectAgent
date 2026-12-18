@@ -54,7 +54,12 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
   const origins = parseAllowedOrigins(config.origins ?? config.allowedOrigins);
   const authorized = createBearerChecker(config.pairToken ?? config.token);
   const busy = new Set();
-  const display = repo => displayPathsForRepo(repo, { STCA_ANDROID_STORAGE_ROOT: config.androidStorageRoot });
+  const explorerEnv = {
+    STCA_ANDROID_STORAGE_ROOT: config.androidStorageRoot,
+    STCA_ANDROID_FILE_MANAGER: config.androidFileManager,
+    SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
+  };
+  const display = repo => displayPathsForRepo(repo, explorerEnv);
   const resolve = job => resolveVerifiedRepo(jobsRoot, job.jobId, job.repoDir);
 
   // ECC writes to a unique private basename. Publish only complete JSON through the store.
@@ -163,7 +168,7 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
       const status = typeof dsh?.status === 'function' ? await dsh.status() : dsh?.status;
       let eccVersion = null;
       try { eccVersion = await ecc.probeEcc(); } catch {}
-      return { ok: true, version: '0.1.1', eccVersion, jobsRoot,
+      return { ok: true, version: '0.1.2', eccVersion, jobsRoot,
         dsh: { configured: !!dsh, mode: status?.mode, connected: !!status?.connected,
           ready: !!status?.ready, version: status?.version ?? null, warning: status?.warning,
           reconnectCount: status?.reconnectCount ?? 0 } };
@@ -182,7 +187,7 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
       let repo;
       try { repo = await resolveVerifiedRepo(jobsRoot, jobId, job?.repoDir); }
       catch { fail(404, 'repository-unavailable'); }
-      try { return { jobId, name: repo.name, status: await launchExplorerFn(repo.folder) }; }
+      try { return { jobId, name: repo.name, status: await launchExplorerFn(repo.folder, explorerEnv) }; }
       catch { fail(502, 'launch-failed'); }
     }
     if (route === 'POST /v1/jobs') {

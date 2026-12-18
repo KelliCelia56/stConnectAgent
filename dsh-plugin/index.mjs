@@ -12,9 +12,11 @@ try {
   const sec = str('');
   Config = Schema.object({
     enabled: Schema.boolean().default(true),
-    port: Schema.number().default(17381),
+    port: Schema.number(),
     origins: Schema.array(Schema.string()).default(['http://127.0.0.1:8000', 'http://localhost:8000']),
     jobsRoot: str(),
+    androidStorageRoot: str(),
+    androidFileManager: str(),
     stateRoot: str(),
     skillsDir: str(),
     pairToken: typeof sec.role === 'function' ? sec.role('secret') : sec,
@@ -36,6 +38,7 @@ export function apply(ctx, config = {}) {
         pairToken: state.handle.pairToken,
         tokenSource: state.handle.tokenSource,
         tokenFile: state.handle.tokenFile,
+        storage: state.handle.storage,
         error: null
       };
     }

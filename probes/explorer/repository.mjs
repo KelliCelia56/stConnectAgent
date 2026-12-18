@@ -140,8 +140,8 @@ export function launchSpec(folder, platform = process.platform, env = process.en
     throw new Error('当前平台没有可用的资源管理器适配器');
 }
 
-export async function launchExplorer(folder) {
-    const { program, args } = launchSpec(folder);
+export async function launchExplorer(folder, env = process.env) {
+    const { program, args } = launchSpec(folder, process.platform, env);
     const child = spawn(program, args, { shell: false, stdio: 'ignore', windowsHide: false });
     if (process.platform === 'android') {
         const [code] = await once(child, 'exit');

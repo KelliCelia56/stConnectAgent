@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
-import { defaultJobs } from '../probes/explorer/repository.mjs';
+import { androidJobs } from '../probes/explorer/repository.mjs';
 import { loopback, parseAllowedOrigins } from './security.mjs';
 
 function positive(value, max = Number.MAX_SAFE_INTEGER) {
@@ -14,13 +14,17 @@ export function loadConfig({ env = process.env, argv = process.argv.slice(2) } =
   const options = Object.fromEntries(['port', 'origins', 'jobs-root', 'state-root'].map(k => [k, { type: 'string' }]));
   const { values } = parseArgs({ args: argv, options });
   const home = homedir();
+  const jobs = values['jobs-root'] || env.STCA_JOBS_ROOT;
+  const port = values.port ?? env.STCA_PORT;
   const state = process.platform === 'win32'
     ? env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'stConnectAgent') : path.join(home, '.stConnectAgent')
     : path.join(env.XDG_STATE_HOME || path.join(home, '.local', 'state'), 'stConnectAgent');
   return {
-    port: positive(values.port ?? env.STCA_PORT ?? 17381, 65535),
+    port: positive(port ?? 17381, 65535),
+    autoPort: port == null,
     origins: parseAllowedOrigins(values.origins ?? env.STCA_ORIGINS ?? ('http://' + loopback + ':8000,http://localhost:8000')),
-    jobsRoot: path.resolve(values['jobs-root'] || env.STCA_JOBS_ROOT || defaultJobs() || path.join(home, 'charactercards', 'stConnectAgent', 'jobs')),
+    jobsRoot: path.resolve(jobs || (process.platform === 'android' ? androidJobs : path.join(home, 'charactercards', 'stConnectAgent', 'jobs'))),
+    autoJobsRoot: !jobs,
     stateRoot: path.resolve(values['state-root'] || env.STCA_STATE_ROOT || state),
     pairToken: env.STCA_PAIR_TOKEN,
     maxUploadBytes: positive(env.STCA_MAX_UPLOAD_BYTES ?? 25 * 1024 * 1024),

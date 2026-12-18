@@ -183,6 +183,7 @@ window.__ModuleLoader__.load({
       },
       errorBox: {
         padding: '10px 12px',
+        overflowWrap: 'anywhere',
         borderRadius: '8px',
         border: '1px solid var(--dsw-alias-state-error-primary, rgba(220,38,38,0.5))',
         color: 'var(--dsw-alias-state-error-primary, #ef4444)',
@@ -278,7 +279,14 @@ window.__ModuleLoader__.load({
         : { generated: 'Auto-generated', file: 'Loaded from file', env: 'From STCA_PAIR_TOKEN', config: 'From plugin config' };
 
       const token = data?.pairToken || '';
-      const endpoint = data?.endpoint || 'http://127.0.0.1:17381';
+      const endpoint = data?.endpoint || (zh ? '暂不可用' : 'Not available yet');
+      const storageLabels = zh
+        ? { shared: '共享存储', home: '当前环境的主目录', configured: '指定目录' }
+        : { shared: 'Shared storage', home: 'Current home directory', configured: 'Configured location' };
+      const startupError = data?.error === 'incompatible-dsh-api'
+        ? (zh ? '当前 DSH 缺少会话等待或权限设置接口，请使用 DSH 0.3.0-rc.1 至 0.3.x。'
+          : 'This DSH host lacks session or permission APIs. Use DSH 0.3.0-rc.1 through 0.3.x.')
+        : data?.error;
 
       return h('div', { style: styles.root },
         h('div', { style: styles.container },
@@ -300,7 +308,12 @@ window.__ModuleLoader__.load({
             )
           ),
 
-          (fetchError || data?.error) ? h('div', { style: styles.errorBox }, fetchError || data.error) : null,
+          (fetchError || startupError) ? h('div', { style: styles.errorBox }, fetchError || startupError) : null,
+
+          data?.storage ? h('div', { style: styles.muted, 'data-testid': 'stca-storage' },
+            (zh ? '任务目录 · ' : 'Job storage · ') + storageLabels[data.storage.mode],
+            h('div', null, data.storage.jobsRoot)
+          ) : null,
 
           h('div', { style: styles.card },
             h('div', { style: styles.cardLabel }, zh ? '配对凭据（pair-token）' : 'Pair Token'),

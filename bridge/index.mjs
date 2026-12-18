@@ -3,6 +3,7 @@ import { createDshManager } from './dsh.mjs';
 import { createChatRunner } from './runner.mjs';
 import { stageJobWorkspace } from './skills.mjs';
 import { loadConfig } from './config.mjs';
+import { resolveJobStorage } from './storage.mjs';
 import { JobStore } from './store.mjs';
 import { createEccRunner } from './ecc.mjs';
 import { createBridgeServer } from './server.mjs';
@@ -14,6 +15,7 @@ if (generated) {
   if (!process.stdout.isTTY) throw Error('Set STCA_PAIR_TOKEN for non-interactive use');
   config.pairToken = randomBytes(32).toString('base64url');
 }
+Object.assign(config, await resolveJobStorage(config));
 const store = new JobStore(config.stateRoot);
 const ecc = createEccRunner();
 try {

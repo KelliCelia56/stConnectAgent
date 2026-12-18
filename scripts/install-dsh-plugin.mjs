@@ -44,7 +44,8 @@ if (homePatch) {
     const entry = path.join(repoDir, 'dsh-plugin', 'index.mjs').split(path.sep).join('/');
     block = [begin, '- insert:', '    - id: st-connect-agent', '      name: ' + JSON.stringify(entry),
       '      inject:', '        - sessionController', '        - permissionPresets', '      config:',
-      '        port: ' + port, '        origins:', ...origins.map(origin => '          - ' + JSON.stringify(origin)),
+      ...(values.port ? ['        port: ' + port] : []),
+      '        origins:', ...origins.map(origin => '          - ' + JSON.stringify(origin)),
       ...[['jobs-root', 'jobsRoot'], ['skills-dir', 'skillsDir']].filter(([flag]) => values[flag])
         .map(([flag, key]) => '        ' + key + ': ' + JSON.stringify(path.resolve(values[flag]))),
       end, ''].join(eol);

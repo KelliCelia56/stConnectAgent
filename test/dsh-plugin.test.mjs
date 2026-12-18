@@ -4,7 +4,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { resolveJobStorage } from '../bridge/storage.mjs';
 import { createInProcessDshAdapter, ensurePairToken, resolvePluginConfig, startPluginBridge } from '../dsh-plugin/adapter.mjs';
 import { apply } from '../dsh-plugin/index.mjs';
 
@@ -48,6 +49,93 @@ test('pair token precedence, persistence, file validation and private directorie
   const parent = path.dirname(config.stateRoot);
   await mkdir(path.join(parent, '.git'));
   await assert.rejects(ensurePairToken(config), /state-inside-git/);
+});
+
+test('Android chooses a writable bind mount and keeps the token outside it', async t => {
+  const { stateRoot } = await tempConfig(t);
+  const home = await realpath(path.dirname(stateRoot));
+  const mount = path.join(home, 'sdcard');
+  await mkdir(mount);
+  const missing = path.join(home, 'not-mounted');
+  const config = resolvePluginConfig({ stateRoot }, {});
+  const options = { platform: 'android', home, sharedRoots: [missing, mount] };
+  const storage = await resolveJobStorage(config, options);
+  assert.equal(storage.storageMode, 'shared');
+  assert.equal(storage.androidStorageRoot, mount);
+  assert.equal(storage.jobsRoot, path.join(mount, 'charactercards', 'stConnectAgent', 'jobs'));
+  assert.deepEqual(await readdir(storage.jobsRoot), []);
+  await assert.rejects(stat(missing), { code: 'ENOENT' });
+  const { tokenFile } = await ensurePairToken({ ...config, ...storage });
+  assert.equal(tokenFile, path.join(stateRoot, 'pair-token'));
+  assert.equal((await resolveJobStorage({ ...config, androidStorageRoot: mount }, options)).jobsRoot, storage.jobsRoot);
+});
+
+test('EACCES and a stale Android mount fall back to HOME, without hiding existing HOME jobs on restart', async t => {
+  const { stateRoot } = await tempConfig(t);
+  const home = await realpath(path.dirname(stateRoot));
+  const roots = ['primary', 'sdcard'].map(name => path.join(home, name));
+  for (const dir of roots) await mkdir(dir);
+  const config = resolvePluginConfig({ stateRoot }, {});
+  const options = { platform: 'android', home, sharedRoots: roots };
+  const attempted = [];
+  const result = await resolveJobStorage(config, { ...options, probe: async dir => {
+    attempted.push(dir);
+    const code = ['EACCES', 'ENOTCONN'][attempted.length - 1];
+    if (code) throw Object.assign(Error(code), { code });
+  } });
+  assert.equal(attempted.length, 3);
+  assert.equal(result.storageMode, 'home');
+  assert.equal(result.jobsRoot, path.join(home, 'charactercards', 'stConnectAgent', 'jobs'));
+  assert.equal(result.androidStorageRoot, undefined);
+  await mkdir(path.join(result.jobsRoot, 'stca-synthetic'), { recursive: true });
+  assert.deepEqual(await resolveJobStorage(config, options), result);
+  assert.deepEqual(await readdir(result.jobsRoot), ['stca-synthetic']);
+});
+
+test('Ubuntu on Android uses its own HOME and keeps explicit job directories authoritative', async t => {
+  const { stateRoot, jobsRoot } = await tempConfig(t);
+  const env = { ANDROID_ROOT: '/system', ANDROID_DATA: '/data' };
+  const home = path.join(path.dirname(stateRoot), 'uroot');
+  const options = { platform: 'linux', home, env };
+  const config = resolvePluginConfig({}, env);
+  const storage = await resolveJobStorage(config, options);
+  assert.equal(storage.jobsRoot, path.join(home, 'charactercards', 'stConnectAgent', 'jobs'));
+  assert.deepEqual(await resolveJobStorage(config, { ...options, env: {} }), {});
+  assert.deepEqual(await resolveJobStorage(config, { ...options, platform: 'win32' }), {});
+  const envConfig = resolvePluginConfig({ jobsRoot: '' }, { ...env, STCA_JOBS_ROOT: jobsRoot });
+  assert.equal((await resolveJobStorage(envConfig, options)).jobsRoot, jobsRoot);
+  const override = resolvePluginConfig({ jobsRoot: path.join(home, 'custom') }, { STCA_JOBS_ROOT: jobsRoot });
+  const denied = async () => { throw Object.assign(Error('denied'), { code: 'EACCES' }); };
+  await assert.rejects(resolveJobStorage(override, { ...options, platform: 'android', probe: denied }), { code: 'EACCES' });
+  assert.equal((await resolveJobStorage(override, options)).jobsRoot, override.jobsRoot);
+});
+
+test('an old DSH controller cannot report a ready bridge without the required permission and turn APIs', async t => {
+  const config = await tempConfig(t);
+  for (const ctx of [{ sessionController: { page() {}, follow() {} } }, { permissionPresets: { set() {} } }]) {
+    await assert.rejects(startPluginBridge(ctx, config, { env: {} }), /incompatible-dsh-api/);
+  }
+  await assert.rejects(stat(config.stateRoot), { code: 'ENOENT' });
+});
+
+test('two DSH instances get distinct default endpoints, while explicit ports stay pinned', async t => {
+  const a = await tempConfig(t), b = await tempConfig(t);
+  const opts = { env: {}, ecc: { probeEcc: () => null }, logger: { info() {} } };
+  const first = await startPluginBridge({}, { ...a, port: undefined }, opts);
+  t.after(first.close);
+  const second = await startPluginBridge({}, { ...b, port: undefined }, opts);
+  t.after(second.close);
+  assert.notEqual(second.port, first.port);
+  assert.notEqual(second.pairToken, first.pairToken);
+  await assert.rejects(startPluginBridge({}, { ...b, port: first.port }, opts), { code: 'EADDRINUSE' });
+  const env = { STCA_PORT: String(first.port) };
+  await assert.rejects(startPluginBridge({}, { ...b, port: undefined }, { ...opts, env }), { code: 'EADDRINUSE' });
+  const headers = { origin: 'http://localhost:8000', authorization: 'Bearer ' + second.pairToken };
+  const health = await fetch(second.endpoint + '/v1/health', { headers });
+  assert.equal((await health.json()).jobsRoot, b.jobsRoot);
+  const other = await fetch(first.endpoint + '/v1/health', { headers });
+  assert.equal(other.status, 401);
+  await other.body.cancel();
 });
 
 test('in-process dispatch preserves controller receivers, signals and preset calls', async () => {

@@ -27,13 +27,13 @@ https://github.com/KelliCelia56/stConnectAgent
      dsh plugin --profile web add link:<本仓库绝对路径>
      ```
 2. **获取配对凭据（`pair-token`）**：
-   - **推荐（侧边栏一键复制）**：重启或重载 DSH 后，左侧导航栏会出现 **「改卡 Agent」** 按钮，点开即可一键复制 **配对凭据（`pair-token`）** 与 **桥接地址（`http://127.0.0.1:17381`）**。
-   - **本地文件路径备选**：插件在回环地址 `127.0.0.1:17381` 监听，首次启动后自动生成 32 字节随机配对凭据并写入私有状态目录（日志仅打印文件路径，不打印凭据内容）：
+   - **推荐（侧边栏一键复制）**：重启或重载 DSH 后，打开左侧导航栏的「改卡 Agent」，复制当前实例的配对凭据（`pair-token`）与桥接地址（默认 `http://127.0.0.1:17381`）。
+   - **本地文件路径备选**：插件只监听回环地址，首次启动后自动生成 32 字节随机配对凭据并写入私有状态目录（日志仅打印文件路径，不打印凭据内容）：
      - Windows：`%LOCALAPPDATA%\stConnectAgent\pair-token`
      - Linux / Android：`~/.local/state/stConnectAgent/pair-token`（或 `$XDG_STATE_HOME/stConnectAgent/pair-token`）
    - 也可以在 DSH 插件配置的 `pairToken` 或环境变量 `STCA_PAIR_TOKEN` 中显式指定固定凭据。
 3. **安装 SillyTavern UI 扩展**：
-   - **Git URL 一键安装**：打开酒馆 **Extensions → Install extension**，粘贴同一个地址 `https://github.com/KelliCelia56/stConnectAgent` 并安装；随后在「魔法棒 → 改卡 Agent → 连接设置」填入 `http://127.0.0.1:17381` 与上一步的 `pair-token`。
+   - **Git URL 一键安装**：打开酒馆 **Extensions → Install extension**，粘贴同一个地址 `https://github.com/KelliCelia56/stConnectAgent` 并安装。随后在「魔法棒 → 改卡 Agent → 连接设置」填入上一步复制的桥接地址和 `pair-token`。
    - **本地脚本安装备选**（支持 `--scope global` 与 `--scope user --user default-user`）：
      ```powershell
      node scripts\install-extension.mjs --st-dir "<SillyTavern 根目录>" --scope user --copy
@@ -50,6 +50,15 @@ https://github.com/KelliCelia56/stConnectAgent
         ```
      2. 在 SillyTavern 的 `config.yaml` 中设置 `enableServerPlugins: true`，并按需通过环境变量（`STCA_PROXY_MODE=ssh`、`STCA_SSH_HOST`、`STCA_SSH_USER`、`STCA_PAIR_TOKEN_FILE` 等）或插件目录 `config.json` 配置 SSH 目标后重启酒馆。
      3. 在改卡面板「连接设置」切换至 **ST 服务端插件 / SSH（`/api/plugins/st-connect-agent`）**。
+
+### Android、Termux 与 Ubuntu 容器（DSH 插件 0.1.2）
+
+在需要使用的 DSH 实例里安装插件，打开「改卡 Agent」查看实际的任务目录、桥接地址和配对凭据。插件需要 DSH `>=0.3.0-rc.1 <0.4.0-0`。旧版 `0.2.1-rc.2` 缺少会话等待和权限设置接口。
+
+- **Termux** 默认依次检查 `/storage/emulated/0`、`$HOME/sdcard`、`$HOME/storage/shared`、`/sdcard`，在可用根目录下使用 `charactercards/stConnectAgent/jobs`。遇到 `EACCES`、`ENOTCONN` 等访问错误时会尝试下一个路径。共享存储都不可用时使用 `$HOME/charactercards/stConnectAgent/jobs`。主目录中已有任务时优先继续使用它。插件不会移动已有任务或更改系统挂载。
+- **Ubuntu / PRoot** 默认使用容器自己的 `$HOME/charactercards/stConnectAgent/jobs`。使用主目录时可以在酒馆内浏览仓库，系统文件管理器可能无法直接打开它。
+- **指定位置** 可以在 DSH 配置里设置 `jobsRoot`，或在启动 DSH 的环境中设置 `STCA_JOBS_ROOT`。如需使用共享存储的绑定挂载，可用 `androidStorageRoot` 或 `STCA_ANDROID_STORAGE_ROOT` 指定挂载根目录。显式指定的任务目录优先，路径失效时会报错。修正后重启对应的 DSH 实例。凭据和原始快照仍由私有的 `stateRoot` 管理。
+- **同时运行多个实例** 时，进程内插件从 `17381` 开始尝试空闲端口，最多到 `17390`。可以用插件配置 `port` 或环境变量 `STCA_PORT` 固定端口。同一主目录下的不同实例如需隔离凭据和历史，请分别设置 `stateRoot` 或 `STCA_STATE_ROOT`。切换实例时请一起更新酒馆中的地址和凭据。
 
 ### 使用聊天界面（酒馆扩展 0.2.0）
 
