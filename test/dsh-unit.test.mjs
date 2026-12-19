@@ -192,7 +192,12 @@ test('Permission gate, standard agentPreset, context turn-1 vs turn-2, wait turn
   assert.equal(prompt2, 'Follow up');
 
   // 5. Wait idle -> completed + chatRuleSuggestion
+  waitResponse.output.records = [4, 2, 4].map(seq => ({
+    event: { seq, type: 'assistant/message', data: { text: 'reply-' + seq } },
+  }));
   const w1 = await runner.wait({ jobId, job: await store.getMeta(jobId), afterSeq: 0, timeoutMs: 5000 });
+  assert.deepEqual(w1.events.map(e => e.seq), [2, 4]);
+  assert.deepEqual((await store.readEvents(jobId)).filter(e => e.role === 'assistant').map(e => e.seq), [2, 4]);
   assert.equal(w1.status, 'ready');
   assert.equal(w1.turnEndKind, 'completed');
   assert.deepEqual(w1.chatRuleSuggestion, { title: 'R1', text: 'Be kind', reason: 'story' });

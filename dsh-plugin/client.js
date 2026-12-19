@@ -279,6 +279,8 @@ window.__ModuleLoader__.load({
         : { generated: 'Auto-generated', file: 'Loaded from file', env: 'From STCA_PAIR_TOKEN', config: 'From plugin config' };
 
       const token = data?.pairToken || '';
+      const pairing = token && data.endpoint && status === 'ready'
+        ? 'STCA1:' + JSON.stringify({ bridgeUrl: data.endpoint, pairToken: token }) : '';
       const endpoint = data?.endpoint || (zh ? '暂不可用' : 'Not available yet');
       const storageLabels = zh
         ? { shared: '共享存储', home: '当前环境的主目录', configured: '指定目录' }
@@ -294,8 +296,8 @@ window.__ModuleLoader__.load({
             h('div', null,
               h('h2', { style: styles.title }, zh ? '改卡 Agent · 配对连接' : 'stConnectAgent Pairing'),
               h('p', { style: styles.subtitle },
-                zh ? '复制下方桥接地址与配对凭据，粘贴到 SillyTavern「魔法棒 → 改卡 Agent → 连接设置」。'
-                  : 'Copy the bridge URL and pair token below into SillyTavern → Extensions menu → stConnectAgent.')
+                zh ? '复制一次，在酒馆「魔法棒 → 改卡 Agent → 连接设置」粘贴并连接。'
+                  : 'Copy once, then paste in SillyTavern → Extensions menu → stConnectAgent → Connection.')
             ),
             h('div', { style: styles.headerRight },
               h('span', { style: { ...styles.badge, color: statusColors[status] || 'inherit' } },
@@ -310,13 +312,25 @@ window.__ModuleLoader__.load({
 
           (fetchError || startupError) ? h('div', { style: styles.errorBox }, fetchError || startupError) : null,
 
-          data?.storage ? h('div', { style: styles.muted, 'data-testid': 'stca-storage' },
-            (zh ? '任务目录 · ' : 'Job storage · ') + storageLabels[data.storage.mode],
-            h('div', null, data.storage.jobsRoot)
-          ) : null,
+          h('div', { style: styles.card },
+            h('div', { style: styles.cardLabel }, zh ? '连接 SillyTavern' : 'Connect SillyTavern'),
+            h('div', { style: styles.valueBox, 'data-testid': 'stca-endpoint-display' }, endpoint),
+            h('button', {
+              type: 'button', style: { ...styles.btnPrimary, minHeight: '44px' },
+              disabled: !pairing, onClick: () => { void handleCopy('pairing', pairing); }
+            }, copiedField === 'pairing' ? (zh ? '已复制地址和凭据' : 'Copied URL and token')
+              : (zh ? '复制配对信息' : 'Copy pairing info')),
+            fallback?.field === 'pairing' ? h('input', {
+              type: 'text', readOnly: true, value: fallback.text,
+              'aria-label': zh ? '手动复制配对信息' : 'Copy pairing info manually',
+              style: styles.fallbackInput, onClick: e => e.target.select()
+            }) : null,
+            h('div', { style: styles.muted }, zh ? '包含桥接地址与配对凭据，仅供你自己的酒馆使用。请勿分享或用于 DSH 网页登录。'
+              : 'Contains the bridge address and pair token. Keep private and use only in your own SillyTavern.')
+          ),
 
           h('div', { style: styles.card },
-            h('div', { style: styles.cardLabel }, zh ? '配对凭据（pair-token）' : 'Pair Token'),
+            h('div', { style: styles.cardLabel }, zh ? '分开复制（兼容旧版酒馆插件）' : 'Copy separately for older extensions'),
             h('div', { style: styles.valueBox, 'data-testid': 'stca-token-display' },
               token
                 ? (revealed ? token : '••••••••••••••••••••••••••••••')
@@ -324,7 +338,7 @@ window.__ModuleLoader__.load({
             h('div', { style: styles.row },
               h('button', {
                 type: 'button',
-                style: styles.btnPrimary,
+                style: styles.btn,
                 disabled: !token,
                 onClick: () => { void handleCopy('token', token); }
               }, copiedField === 'token' ? (zh ? '已复制' : 'Copied') : (zh ? '复制配对凭据' : 'Copy Pair Token')),
@@ -345,14 +359,6 @@ window.__ModuleLoader__.load({
                 onClick: e => e.target.select()
               })
             ) : null,
-            data?.tokenFile ? h('div', { style: styles.muted },
-              (zh ? '来源：' : 'Source: ') + (sourceLabels[data.tokenSource] || data.tokenSource || '-') +
-              ' · ' + data.tokenFile) : null
-          ),
-
-          h('div', { style: styles.card },
-            h('div', { style: styles.cardLabel }, zh ? '桥接地址（Bridge URL）' : 'Bridge URL'),
-            h('div', { style: styles.valueBox, 'data-testid': 'stca-endpoint-display' }, endpoint),
             h('div', { style: styles.row },
               h('button', {
                 type: 'button',
@@ -373,9 +379,14 @@ window.__ModuleLoader__.load({
             ) : null
           ),
 
-          h('div', { style: styles.muted },
-            zh ? '安全提示：配对凭据拥有本机改卡桥接接口访问权限，请仅粘贴到你自己运行的 SillyTavern，不要分享给他人。'
-              : 'Security note: Keep your pair token private and only paste it into your own SillyTavern instance.')
+          h('details', { style: styles.muted },
+            h('summary', { style: { cursor: 'pointer', padding: '8px 0' } },
+              zh ? '任务目录与凭据来源' : 'Job storage and token source'),
+            data?.storage ? h('div', { 'data-testid': 'stca-storage' },
+              storageLabels[data.storage.mode], h('div', null, data.storage.jobsRoot)) : null,
+            data?.tokenFile ? h('p', null, (sourceLabels[data.tokenSource] || data.tokenSource || '-') +
+              ' · ' + data.tokenFile) : null
+          )
         )
       );
     }

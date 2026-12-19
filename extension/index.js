@@ -1,4 +1,4 @@
-import { createBridgeApi, isPluginProxyUrl } from './lib/api.js';
+import { createBridgeApi, isPluginProxyUrl, parsePairing } from './lib/api.js';
 import { checkCapabilities, collectChatMessages, exportCharacterPngBase64, readTargetSnapshot, readWorldbookBindings } from './lib/context.js';
 import { applyChatRule, createChatRuleStore, getChatRuleUndoState, syncChatRuleInjection, undoChatRule } from './lib/chat-rule.js';
 import { checkTargetFreshness, createCardUndoStore, exportCardFile, saveAsNewCard, undoOriginalCard, updateOriginalCard } from './lib/card-apply.js';
@@ -60,10 +60,11 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
     if (typeof pairToken === 'string') storage.set('pairToken', pairToken.trim());
   }
 
-  const api = createBridgeApi({
-    getConfig,
+  const makeApi = readConfig => createBridgeApi({
+    getConfig: readConfig,
     getHostHeaders: () => getContextSafe()?.getRequestHeaders?.() ?? {},
   });
+  const api = makeApi(getConfig);
 
   const snapshot = () => readTargetSnapshot(getDeps().context);
   const session = createSession({
@@ -72,33 +73,38 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
   });
 
   async function connect(cfg) {
-    if (cfg) saveConnectionConfig(cfg);
+    // Test a new destination in isolation. A typo must not switch jobs or
+    // replace the last working endpoint/token in the current tab.
+    const candidate = cfg ? parsePairing(cfg) : getConfig();
+    const client = cfg ? makeApi(() => ({ ...candidate, userScope: snapshot().userScope })) : api;
     const id = ++checkId;
-    const { bridgeUrl, pairToken } = getConfig();
+    const { bridgeUrl, pairToken } = candidate;
     const proxy = isPluginProxyUrl(bridgeUrl);
-    modelsCache = pluginStatusCache = null;
+    const previous = connection;
     connection = { status: proxy || pairToken ? 'checking' : 'idle' };
     refreshUiState();
     if (connection.status === 'idle') {
-      if (cfg) throw new Error('请先填写桥接配对凭据');
       return;
     }
     try {
-      if (proxy) {
-        const status = await api.pluginStatus().catch(() => null);
-        if (id !== checkId) return;
-        pluginStatusCache = status;
-      }
-      const health = await api.health();
+      const health = await client.health();
       if (id !== checkId) return;
+      if (!health?.ok || !health.dsh) throw new Error('该地址没有返回改卡 Agent 的状态，请检查桥接端口');
+      if (cfg) saveConnectionConfig(candidate);
+      modelsCache = pluginStatusCache = null;
       connection = { status: health.dsh?.ready ? 'ready' : 'waiting', health };
       refreshUiState();
     } catch (error) {
       if (id !== checkId) return;
-      connection = { status: 'error', error: error.message };
+      connection = cfg && previous.health ? previous : { status: 'error', error: error.message };
       refreshUiState();
       throw error;
     }
+    if (proxy) void api.pluginStatus().then(status => {
+      if (id !== checkId) return;
+      pluginStatusCache = status;
+      refreshUiState();
+    }).catch(() => {});
     // A slow model catalogue should not delay restoring the active conversation.
     void api.models().then(models => {
       if (id !== checkId) return;

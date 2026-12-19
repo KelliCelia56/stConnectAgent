@@ -44,6 +44,28 @@ export function validateBridgeUrl(rawUrl) {
   return url.origin;
 }
 
+// A combined pairing code only describes a direct, local bridge. A proxy
+// must be chosen explicitly in ST, never by text taken from the clipboard.
+export function parsePairing({ bridgeUrl, pairToken }) {
+  let token = String(pairToken ?? '').trim();
+  if (token.startsWith('STCA1:')) {
+    let data;
+    try { data = JSON.parse(token.slice(6)); } catch {}
+    if (!data || typeof data.pairToken !== 'string' || !data.pairToken.trim()
+        || typeof data.bridgeUrl !== 'string' || isPluginProxyUrl(data.bridgeUrl)) {
+      throw new Error('配对信息不完整，请在 DSH 的「改卡 Agent」中重新复制');
+    }
+    bridgeUrl = data.bridgeUrl;
+    token = data.pairToken.trim();
+  }
+  if (/^(?:https?:\/\/|STCA1:)|[?&]token=/i.test(token)) {
+    throw new Error('这里需要插件的配对凭据。请到 DSH 侧栏的「改卡 Agent」复制配对信息，勿使用网页登录链接。');
+  }
+  const url = validateBridgeUrl(bridgeUrl);
+  if (!isPluginProxyUrl(url) && !token) throw new Error('请先粘贴配对信息');
+  return { bridgeUrl: url, pairToken: token };
+}
+
 export class BridgeApiError extends Error {
   constructor(message, { status = 0, code = 'network-error', isNetwork = false } = {}) {
     super(message);

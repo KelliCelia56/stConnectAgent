@@ -1,11 +1,39 @@
 import { el } from './dom.js';
 import { isRunning } from './session.js';
+import { parsePairing } from './api.js';
 
 const fieldNames = {
   description: '角色描述', personality: '性格', scenario: '场景', first_mes: '开场白',
   mes_example: '对话示例', creator_notes: '作者备注', system_prompt: '系统提示词',
   post_history_instructions: '历史记录后指令',
 };
+
+// Group runs of unchanged lines without modifying the diff used for export.
+export function diffChunks(lines) {
+  const chunks = [];
+  for (const line of lines) {
+    const last = chunks.at(-1);
+    if (line.kind === 'ctx' && last?.kind === 'ctx') last.lines.push(line.text);
+    else chunks.push({ kind: line.kind, lines: [line.text] });
+  }
+  return chunks;
+}
+
+function renderChanges(lines) {
+  return el('div', { class: 'stca-diff-lines' }, diffChunks(lines).map(({ kind, lines }) => {
+    const text = lines.join('\n');
+    if (kind === 'ctx' && (lines.length > 3 || text.length > 160)) {
+      return el('details', { class: 'stca-unchanged' }, [
+        el('summary', { text: '未改动 · ' + lines.length + ' 行' }),
+        el('div', { text }),
+      ]);
+    }
+    return el('div', {
+      class: 'stca-diff-line stca-diff-' + kind,
+      text: (kind === 'add' ? '+ ' : kind === 'del' ? '- ' : '  ') + text,
+    });
+  }));
+}
 
 export function createTools({ handlers, state, rerender, close, runBusy, setNotice, doCopy, connect }) {
   function renderConnection({ config, connection, capabilities, pluginStatus }) {
@@ -16,35 +44,73 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
       banners.push(el('div', { class: 'stca-banner stca-banner-ok',
         text: '桥接已连接 · DSH ' + (health.dsh?.ready ? '就绪' : '待连接') + ' · ECC ' + (health.eccVersion || '未检测到') }));
     }
+    const destination = el('span');
+    const describe = () => {
+      destination.textContent = urlInput.value.trim() || '尚未填写地址';
+    };
     const urlInput = el('input', {
       class: 'stca-input',
       type: 'text',
       placeholder: 'http://127.0.0.1:17381 或 /api/plugins/st-connect-agent',
-      value: config.bridgeUrl || '', 'aria-label': '桥接地址',
+      value: config.bridgeUrl || '', 'aria-label': '桥接地址', onInput: describe,
     });
+    describe();
+    function unpack() {
+      if (!tokenInput.value.trim().startsWith('STCA1:')) return;
+      const info = parsePairing({ pairToken: tokenInput.value });
+      tokenInput.value = info.pairToken;
+      urlInput.value = info.bridgeUrl;
+      describe();
+    }
     const tokenInput = el('input', {
       class: 'stca-input',
       type: 'password',
-      placeholder: '配对凭据（直连必填；ST 服务端插件已配 token 时可留空）',
-      value: config.pairToken || '', autocomplete: 'off', 'aria-label': '配对凭据',
+      placeholder: '粘贴配对信息或单独的凭据',
+      value: config.pairToken || '', autocomplete: 'off', 'aria-label': '配对信息或凭据',
+      onFocus: e => e.target.select(),
+      onInput: () => { try { unpack(); } catch { /* Report incomplete input on submit. */ } },
+      onKeydown: e => {
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); connectBtn.click(); }
+      },
     });
+    const pasteBtn = button('粘贴', async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (!text || !tokenInput.isConnected) throw Error();
+        tokenInput.value = text.trim();
+        unpack();
+      } catch {
+        tokenInput.focus();
+        setNotice('warn', '请长按输入框，粘贴 DSH「改卡 Agent」中的配对信息');
+      }
+    }, { glyph: 'paste' });
+    function useAddress(value) {
+      if (urlInput.value !== value) tokenInput.value = '';
+      urlInput.value = value;
+      describe();
+    }
     const directBtn = el('button', {
       class: 'stca-btn stca-btn-xs',
       type: 'button',
       text: '本机直连 (17381)',
-      onClick: () => { urlInput.value = 'http://127.0.0.1:17381'; },
+      onClick: () => useAddress('http://127.0.0.1:17381'),
     });
     const proxyBtn = el('button', {
       class: 'stca-btn stca-btn-xs',
       type: 'button',
       text: 'ST 服务端插件 / SSH',
-      onClick: () => { urlInput.value = '/api/plugins/st-connect-agent'; },
+      onClick: () => useAddress('/api/plugins/st-connect-agent'),
     });
     const connectBtn = el('button', {
       class: 'stca-btn stca-btn-primary stca-btn-sm',
       type: 'button',
-      text: '连接并检查',
-      onClick: () => void connect({ bridgeUrl: urlInput.value, pairToken: tokenInput.value }),
+      text: '连接',
+      onClick: async () => {
+        connectBtn.disabled = true;
+        connectBtn.textContent = '正在连接…';
+        try { await connect({ bridgeUrl: urlInput.value, pairToken: tokenInput.value }); }
+        finally { connectBtn.disabled = false; connectBtn.textContent = '连接'; }
+      },
     });
     const reconnectSshBtn = pluginStatus?.mode === 'ssh' && handlers.onTunnelReconnect
       ? el('button', {
@@ -61,13 +127,14 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
     return el('div', { class: 'stca-tab-body' }, [
       ...banners,
       el('div', { class: 'stca-conn-box' }, [
-        el('div', { class: 'stca-row-actions' }, [
-          el('span', { class: 'stca-muted', text: '快速预设：' }),
-          directBtn,
-          proxyBtn,
+        el('div', { text: '在 DSH 侧栏打开「改卡 Agent」，点「复制配对信息」，再粘贴到这里。' }),
+        el('div', { class: 'stca-field-row' }, [tokenInput, pasteBtn]),
+        el('details', { class: 'stca-endpoint' }, [
+          el('summary', {}, ['桥接地址 · ', destination]),
+          el('div', { class: 'stca-field-row' }, [urlInput]),
+          el('div', { class: 'stca-row-actions' }, [directBtn, proxyBtn]),
+          el('p', { class: 'stca-muted', text: '旧版 DSH 可分别填写桥接地址和配对凭据。服务端插件已配置凭据时可留空。' }),
         ]),
-        el('div', { class: 'stca-field-row' }, [el('label', { text: '桥接地址' }), urlInput]),
-        el('div', { class: 'stca-field-row' }, [el('label', { text: '配对凭据' }), tokenInput]),
         el('div', { class: 'stca-row-actions' }, [
           connectBtn,
           reconnectSshBtn,
@@ -211,7 +278,7 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
       }),
       el('span', {
         class: diff.canApply ? 'stca-badge stca-badge-ok' : 'stca-badge stca-badge-warn',
-        text: diff.canApply ? '可应用改动' : '不可直接应用',
+        text: diff.canApply ? '校验通过 · 可应用' : fieldDiffs.length ? '需检查后再应用' : '暂无可应用的改动',
       }),
     ]));
 
@@ -227,7 +294,7 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
     if (diff.stage1Report?.wholeCardReplacementBlocked) {
       children.push(el('div', {
         class: 'stca-banner stca-banner-info',
-        text: '基线对比检测到 V2/未注册字段归一化，已自动启用「仅合并已授权纯文本字段」保护，绝不整卡覆盖。',
+        text: '检测到卡片格式差异。写回时只更新勾选的文本字段，保留原卡其他内容。',
       }));
     }
     if (diff.blockedChanges?.length) {
@@ -256,18 +323,13 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
           },
         });
         children.push(el('div', { class: 'stca-card' }, [
-          el('div', { class: 'stca-diff-head' }, [
+          el('label', { class: 'stca-diff-head' }, [
             checkbox,
             el('strong', { text: fieldNames[item.path.replace(/^data\./, '')] || item.path, title: item.path }),
             item.blockedReason ? el('span', { class: 'stca-badge stca-badge-danger', text: item.blockedReason }) : null,
           ]),
           item.warning ? el('div', { class: 'stca-banner stca-banner-warn', text: item.warning }) : null,
-          el('div', { class: 'stca-diff-lines' }, (item.lineDiff || []).map(line =>
-            el('div', {
-              class: 'stca-diff-line stca-diff-' + line.kind,
-              text: (line.kind === 'add' ? '+ ' : line.kind === 'del' ? '- ' : '  ') + line.text,
-            })
-          )),
+          renderChanges(item.lineDiff || []),
         ]));
       }
     }
@@ -275,7 +337,7 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
     const newNameInput = el('input', {
       class: 'stca-input',
       type: 'text',
-      placeholder: '另存新卡名称（留空沿用原名，导出独立文件名）',
+      placeholder: '另存或导出时使用，可留空',
       value: state.newCardName,
       onInput: e => { state.newCardName = e.target.value; },
     });
@@ -290,7 +352,7 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
         el('button', {
           class: 'stca-btn stca-btn-primary stca-btn-sm',
           type: 'button',
-          text: '更新原卡',
+          text: '更新原卡…',
           disabled: !canWriteCard || !selected.length,
           onClick: () => void runBusy(async () => {
             const freshness = await handlers.onCheckFreshness(selected);
@@ -416,7 +478,7 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
           el('button', {
             class: 'stca-btn stca-btn-primary stca-btn-sm',
             type: 'button',
-            text: '在资源管理器中打开',
+            text: job.androidLogicalPath ? '在文件管理器中打开' : '在资源管理器中打开',
             onClick: () => void runBusy(async () => {
               const r = await handlers.onOpenExplorer(job.jobId);
               setNotice('ok', '已请求打开目录：' + (r.status || 'launch-requested'));

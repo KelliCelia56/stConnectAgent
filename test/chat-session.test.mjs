@@ -4,6 +4,16 @@ import { setImmediate } from 'node:timers/promises';
 import { conversationKey, createSession, createTabStorage } from '../extension/lib/session.js';
 import { rowsForEvents } from '../extension/lib/transcript.js';
 
+test('oldest reply is shown first even in previously saved newest-first conversations', () => {
+  const events = [
+    { role: 'user', text: 'a' }, { role: 'assistant', seq: 23, text: 'a1' },
+    { role: 'user', text: 'b' }, { role: 'assistant', seq: 67, text: 'done' },
+    { role: 'assistant', seq: 49, text: 'working' },
+  ];
+  assert.deepEqual(rowsForEvents(events).map(e => e.text), ['a', 'a1', 'b', 'working', 'done']);
+  assert.equal(events[3].seq, 67);
+});
+
 function harness(methods = {}) {
   const snapshot = { hasCharacter: true, userScope: '玩家', avatar: 'a.png', chatId: 'a' };
   const getKey = () => conversationKey('http://127.0.0.1:17381', snapshot);

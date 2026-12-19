@@ -66,9 +66,23 @@ export function renderMarkdown(source, copy) {
   return body;
 }
 
+// Older bridges stored replies newest-first. User messages have no DSH
+// sequence number and must stay between their respective turns.
+function* byTurn(events) {
+  let turn = [];
+  for (const event of events) {
+    if (event.role === 'user') {
+      yield* turn.sort((a, b) => a.seq - b.seq);
+      turn = [];
+      yield event;
+    } else turn.push(event);
+  }
+  yield* turn.sort((a, b) => a.seq - b.seq);
+}
+
 export function rowsForEvents(events) {
   const rows = [];
-  for (const event of events) {
+  for (const event of byTurn(events)) {
     if (event.role === 'user' || event.role === 'assistant') {
       if (event.text) rows.push({ role: event.role, text: event.text });
     } else if (event.type === 'tool/start') {

@@ -27,13 +27,13 @@ https://github.com/KelliCelia56/stConnectAgent
      dsh plugin --profile web add link:<本仓库绝对路径>
      ```
 2. **获取配对凭据（`pair-token`）**：
-   - **推荐（侧边栏一键复制）**：重启或重载 DSH 后，打开左侧导航栏的「改卡 Agent」，复制当前实例的配对凭据（`pair-token`）与桥接地址（默认 `http://127.0.0.1:17381`）。
+   - 在 DSH 左侧导航栏打开「改卡 Agent」，点击「复制配对信息」。这会一起复制当前实例的桥接地址和配对凭据。请只粘贴到自己的酒馆。DSH 网页登录链接另有用途，请勿粘贴到插件。
    - **本地文件路径备选**：插件只监听回环地址，首次启动后自动生成 32 字节随机配对凭据并写入私有状态目录（日志仅打印文件路径，不打印凭据内容）：
      - Windows：`%LOCALAPPDATA%\stConnectAgent\pair-token`
      - Linux / Android：`~/.local/state/stConnectAgent/pair-token`（或 `$XDG_STATE_HOME/stConnectAgent/pair-token`）
    - 也可以在 DSH 插件配置的 `pairToken` 或环境变量 `STCA_PAIR_TOKEN` 中显式指定固定凭据。
 3. **安装 SillyTavern UI 扩展**：
-   - **Git URL 一键安装**：打开酒馆 **Extensions → Install extension**，粘贴同一个地址 `https://github.com/KelliCelia56/stConnectAgent` 并安装。随后在「魔法棒 → 改卡 Agent → 连接设置」填入上一步复制的桥接地址和 `pair-token`。
+   - **Git URL 一键安装**：打开酒馆 **Extensions → Install extension**，粘贴同一个地址 `https://github.com/KelliCelia56/stConnectAgent` 并安装。若已安装，请在「管理扩展程序」中更新现有扩展，刷新酒馆页面。在「魔法棒 → 改卡 Agent → 连接设置」粘贴配对信息，核对桥接地址后点「连接」。手机禁止读取剪贴板时，可长按输入框粘贴。
    - **本地脚本安装备选**（支持 `--scope global` 与 `--scope user --user default-user`）：
      ```powershell
      node scripts\install-extension.mjs --st-dir "<SillyTavern 根目录>" --scope user --copy
@@ -51,7 +51,7 @@ https://github.com/KelliCelia56/stConnectAgent
      2. 在 SillyTavern 的 `config.yaml` 中设置 `enableServerPlugins: true`，并按需通过环境变量（`STCA_PROXY_MODE=ssh`、`STCA_SSH_HOST`、`STCA_SSH_USER`、`STCA_PAIR_TOKEN_FILE` 等）或插件目录 `config.json` 配置 SSH 目标后重启酒馆。
      3. 在改卡面板「连接设置」切换至 **ST 服务端插件 / SSH（`/api/plugins/st-connect-agent`）**。
 
-### Android、Termux 与 Ubuntu 容器（DSH 插件 0.1.3）
+### Android、Termux 与 Ubuntu 容器（DSH 插件 0.1.4）
 
 在需要使用的 DSH 实例里安装插件，打开「改卡 Agent」查看实际的任务目录、桥接地址和配对凭据。插件需要 DSH `>=0.3.0-rc.1 <0.4.0-0`。旧版 `0.2.1-rc.2` 缺少会话等待和权限设置接口。
 
@@ -61,9 +61,9 @@ https://github.com/KelliCelia56/stConnectAgent
 - **指定位置** 可以在 DSH 配置里设置 `jobsRoot`，或在启动 DSH 的环境中设置 `STCA_JOBS_ROOT`。自定义挂载根目录可用 `androidStorageRoot` 或 `STCA_ANDROID_STORAGE_ROOT`。显式路径及其等价别名都不可用时会报错，避免把任务写到无关目录。修正后重启对应实例。凭据和原始快照仍由私有的 `stateRoot` 管理。
 - **同时运行多个实例** 时，进程内插件从 `17381` 开始尝试空闲端口，最多到 `17390`。可以用插件配置 `port` 或环境变量 `STCA_PORT` 固定端口。同一主目录下的不同实例如需隔离凭据和历史，请分别设置 `stateRoot` 或 `STCA_STATE_ROOT`。切换实例时请一起更新酒馆中的地址和凭据。
 
-### 使用聊天界面（酒馆扩展 0.2.0）
+### 使用聊天界面（酒馆扩展 0.2.1）
 
-已有 DSH 进程内插件 0.1.1 的用户只需更新酒馆扩展并刷新页面。打开单人聊天，在魔法棒中选择「改卡 Agent」。首次使用时，点击顶部的连接状态或「更多选项 → 连接设置」完成配对。
+打开单人聊天，在魔法棒中选择「改卡 Agent」。首次使用时，点击顶部的连接状态或「更多选项 → 连接设置」完成配对。DSH 插件 0.1.4 和酒馆扩展 0.2.1 可一次复制配对信息。任一侧为旧版时，仍可分开复制凭据和地址，在连接设置中展开「桥接地址」手动填写。切换实例前先核对端口，验证失败会保留上一次成功的连接配置。
 
 1. 在底部输入改卡要求。点击回形针选择最近消息、指定楼层或不附聊天。首次发送前可以逐条检查、移除摘录。确认后会自动创建独立任务，后续追问沿用该任务。要换一批摘录，请新建对话。
 2. 默认允许 Agent 在任务仓库内改稿，也可切换为「只读分析」。桌面端 Enter 发送，Shift+Enter 换行。生成时点击停止可中止本轮。点击回复旁的复制按钮可复制原文。

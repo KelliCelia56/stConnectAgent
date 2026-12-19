@@ -306,9 +306,11 @@ test('dsh-plugin/client.js registers main and sidebar.panellist slots', async ()
   };
   vm.runInNewContext(code, sandbox, { filename: clientPath });
   assert.equal(registered?.id, 'dsh-st-connect-agent');
+  const data = { status: 'ready', endpoint: 'http://127.0.0.1:17382', pairToken: 'synthetic-only' };
+  let calls = 0, copied;
   const fakeReact = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useState: init => [calls++ === 0 ? data : init, () => {}],
     useEffect: () => {},
     useCallback: fn => fn,
     useRef: init => ({ current: init })
@@ -344,6 +346,20 @@ test('dsh-plugin/client.js registers main and sidebar.panellist slots', async ()
   const iconEl = sidebarEntry.comp({ size: 16 });
   assert.equal(iconEl.type, 'svg');
   assert.equal(iconEl.props.width, 16);
+  sandbox.navigator.clipboard = { async writeText(text) { copied = text; } };
+  sandbox.setTimeout = () => 0;
+  const panel = mainEntry.comp({});
+  const tree = panel.type(panel.props);
+  const nodes = function* (node) {
+    if (!node?.children) return;
+    yield node;
+    for (const child of node.children) yield* nodes(child);
+  };
+  const copy = [...nodes(tree)].find(n => n.type === 'button' && n.children.includes('复制配对信息'));
+  assert.ok(copy && !copy.props.disabled);
+  copy.props.onClick();
+  const { parsePairing } = await import('../extension/lib/api.js');
+  assert.deepEqual(parsePairing({ pairToken: copied }), { bridgeUrl: data.endpoint, pairToken: data.pairToken });
   for (const cleanup of cleanups) cleanup();
   assert.equal(disposedCount, 2);
 });

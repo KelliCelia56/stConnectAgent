@@ -16,16 +16,19 @@ export function createContextPicker(collect) {
   function capture() {
     sample = collect({ mode, count, rangeStart: start, rangeEnd: end, excludedIds: [...excluded] });
   }
-  function label() {
+  function label(available) {
     if (sample) return sample.messages.length ? sample.messages.length + ' 条' : '不附聊天';
-    return mode === 'range' ? '指定楼层' : mode === 'recent' ? count + ' 条' : '不附聊天';
+    if (mode === 'range') return '指定楼层';
+    if (mode === 'none' || !available) return '不附聊天';
+    return Math.min(count, available) + ' 条';
   }
 
-  function render({ props, confirm, message, submit, close, onChange, onError, newChat }) {
+  function render({ props, confirm, message, permission, model, submit, close, onChange, onError, newChat }) {
     const { job, snapshot } = props;
     const body = el('div', { class: 'stca-tab-body' });
     if (job) {
-      body.append(el('p', { text: '本次对话沿用建任务时的角色卡和摘录，追问不会重复附带聊天。' }));
+      const note = Number.isInteger(job.contextCount) ? '首轮附带 ' + job.contextCount + ' 条聊天。' : '';
+      body.append(el('p', { text: note + '追问沿用原卡和首轮摘录，不会自动发送新增的聊天。' }));
       if (!confirm) {
         body.append(button('新建对话并重新选择', newChat, { glyph: 'square-pen', disabled: props.pending }));
         return body;
@@ -33,8 +36,9 @@ export function createContextPicker(collect) {
     }
     if (confirm) body.append(
       el('strong', { text: '角色卡 · ' + snapshot.cardName }),
+      el('div', { class: 'stca-muted', text: model + ' · ' + (permission === 'read-only' ? '只读分析' : '仅允许修改任务副本') }),
       el('div', { class: 'stca-quote', text: message }),
-      el('div', { class: 'stca-banner stca-banner-info', text: 'DSH 使用的远程模型可能收到这张角色卡、世界书名称和所选聊天内容。请检查后再发送。' }),
+      el('div', { class: 'stca-banner stca-banner-info', text: '远程模型可能收到角色卡、世界书名称和下方摘录。可逐条移除或选择不附聊天。' }),
     );
     const controls = el('div', { class: 'stca-row-actions' });
     const preview = el('div', { class: 'stca-excerpts' });

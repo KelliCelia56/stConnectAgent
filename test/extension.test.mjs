@@ -1,7 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createBridgeApi, isPluginProxyUrl, validateBridgeUrl } from '../extension/lib/api.js';
+import { createBridgeApi, isPluginProxyUrl, parsePairing, validateBridgeUrl } from '../extension/lib/api.js';
+import { createContextPicker } from '../extension/lib/context-picker.js';
+import { diffChunks } from '../extension/lib/tools.js';
+
+test('one paste selects the correct local instance, retaining old token and explicit proxy support', () => {
+  const direct = { bridgeUrl: 'http://127.0.0.1:17381', pairToken: 'old' };
+  const ubuntu = { bridgeUrl: 'http://127.0.0.1:17382', pairToken: 'synthetic' };
+  assert.deepEqual(parsePairing({ ...direct, pairToken: ' STCA1:' + JSON.stringify(ubuntu) }), ubuntu);
+  assert.deepEqual(parsePairing(direct), direct);
+  const proxy = { bridgeUrl: '/api/plugins/st-connect-agent', pairToken: '' };
+  assert.deepEqual(parsePairing(proxy), proxy);
+  for (const bridgeUrl of [proxy.bridgeUrl, 'https://example.org:8080', 'http://localhost:3081/?token=abc']) {
+    assert.throws(() => parsePairing({ pairToken: 'STCA1:' + JSON.stringify({ ...ubuntu, bridgeUrl }) }));
+  }
+  assert.throws(() => parsePairing({ ...direct, pairToken: 'http://127.0.0.1:3080/?token=private' }), /网页登录/);
+  assert.throws(() => parsePairing({ ...direct, pairToken: 'STCA1:{' }), /不完整/);
+});
+
+test('new chats never advertise twenty excerpts for a one-message card', () => {
+  const picker = createContextPicker(() => { throw new Error('do not collect prior to preview'); });
+  assert.equal(picker.label(0), '不附聊天');
+  assert.equal(picker.label(1), '1 条');
+  assert.equal(picker.label(75), '20 条');
+});
+
+test('foldable unchanged lines preserve every edit and every blank line', () => {
+  const lines = ['one', '', 'three', 'four'].map(text => ({ kind: 'ctx', text }));
+  lines.push({ kind: 'del', text: 'old' }, { kind: 'add', text: 'new' }, { kind: 'ctx', text: 'end' });
+  const parts = diffChunks(lines);
+  assert.deepEqual(parts.map(p => p.kind), ['ctx', 'del', 'add', 'ctx']);
+  assert.deepEqual(parts.flatMap(p => p.lines.map(text => ({ kind: p.kind, text }))), lines);
+});
 import {
   checkCapabilities,
   collectChatMessages,

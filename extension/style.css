@@ -213,6 +213,12 @@
   display: flex; flex-direction: column; gap: 10px;
 }
 .stca-tab-body { padding: 15px; }
+.stca-endpoint summary, .stca-unchanged summary { cursor: pointer; color: var(--stca-muted); padding: 9px 0; font-size: 13px; }
+.stca-endpoint .stca-row-actions { margin: 8px 0; }
+.stca-conn-box .stca-btn-primary { flex: 1; }
+.stca-unchanged summary { font-family: inherit; }
+.stca-diff-head { cursor: pointer; }
+.stca-diff-line { padding: 3px 5px; }
 .stca-card, .stca-confirm-box, .stca-suggestion { padding: 13px; border: 1px solid var(--stca-line); border-radius: 12px; }
 .stca-confirm-box { background: var(--stca-soft); }
 .stca-row-actions, .stca-repo-entry, .stca-diff-head, .stca-field-row, .stca-sheet-actions {
@@ -252,7 +258,7 @@
 @container stca (max-width: 470px) {
   .stca-head { padding: 5px; gap: 1px; }
   .stca-title { font-size: 15px; }
-  .stca-permission span { display: none; }
+  .stca-panel .stca-permission i { display: none; }
   .stca-transcript { padding: 14px; }
   .stca-messages { gap: 15px; }
   .stca-markdown { padding: 6px 0 0; }

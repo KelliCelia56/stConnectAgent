@@ -28,6 +28,18 @@ export function buildPromptText({ message, isFirstTurn, includeContext, contextM
     'User request:', message].join('\n');
 }
 
+// session/wait can return the final reply first. History and wait may also
+// overlap. DSH sequence numbers, not arrival order, define the transcript.
+function orderedEvents(events) {
+  const seen = new Set();
+  return events.filter(e => {
+    if (!Number.isSafeInteger(e.seq)) return true;
+    if (seen.has(e.seq)) return false;
+    seen.add(e.seq);
+    return true;
+  }).sort((a, b) => a.seq - b.seq);
+}
+
 function projectEvents(records = []) {
   const result = [];
   for (const { event } of records) {
@@ -41,7 +53,7 @@ function projectEvents(records = []) {
     else if (['turn/start','tool/start','tool/end','tool/result'].includes(type))
       result.push({ seq, type, name: data?.name });
   }
-  return result;
+  return orderedEvents(result);
 }
 
 export function createChatRunner({ store, dshManager, config, jobsRoot = config?.jobsRoot, refreshJobDiff }) {
@@ -113,12 +125,13 @@ export function createChatRunner({ store, dshManager, config, jobsRoot = config?
     let status = reason === 'input-required' ? reason : job.status;
     let diff, turnEndKind, chatRuleSuggestion;
     if (reason === 'idle') {
-      const { records } = await history(job.dshSessionId, { maxMessages: 20 });
+      const past = await history(job.dshSessionId, { maxMessages: 20 });
+      const records = past.records.slice().sort((a, b) => a.event?.seq - b.event?.seq);
       const last = records.findLast(r => ['turn/end','turn/start'].includes(r.event?.type))?.event;
       if (last?.type === 'turn/end') turnEndKind = last.data?.reason?.kind;
       status = turnEndKind === 'completed' ? 'ready' : turnEndKind === 'aborted' ? 'cancelled' : 'error';
       const recent = records.slice(records.findLastIndex(r => r.event?.type === 'turn/start') + 1);
-      const replies = [...projectEvents(recent), ...events].filter(e => e.role === 'assistant');
+      const replies = orderedEvents([...projectEvents(recent), ...events]).filter(e => e.role === 'assistant');
       chatRuleSuggestion = extractChatRuleSuggestion(replies.map(e => e.text).join('\n'));
       diff = await refreshJobDiff(jobId);
     }

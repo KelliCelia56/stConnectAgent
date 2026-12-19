@@ -195,6 +195,7 @@ export function mountPanel(handlers) {
     if (drawer === 'context' || drawer === 'confirm') {
       return picker.render({
         props, confirm: drawer === 'confirm', message: field.value.trim(), submit, close,
+        permission: state.permission, model: state.model?.label || '会话默认模型',
         onChange: updateComposer, onError: text => setNotice('error', text),
         newChat: () => { newChat(); open('context'); },
       });
@@ -254,12 +255,13 @@ export function mountPanel(handlers) {
   function updateComposer() {
     const { pending, job, snapshot, capabilities, targetMatches, connection } = state.lastProps;
     const running = isRunning(job);
-    countLabel.textContent = job ? '摘录' : picker.label();
+    countLabel.textContent = job ? '摘录' : picker.label(snapshot.messageCount);
     context.title = job ? '查看本次对话的上下文说明' : '选择要附带的聊天记录';
     modelLabel.textContent = state.model?.label || '会话默认';
     model.title = modelLabel.textContent;
     permissionLabel.textContent = state.permission === 'read-only' ? '只读' : '可改稿';
     permission.title = permissionLabel.textContent;
+    permission.setAttribute('aria-label', '本轮权限 · ' + permissionLabel.textContent);
     permission.classList.toggle('stca-readonly', state.permission === 'read-only');
     const blocked = !targetMatches || !snapshot.hasCharacter || capabilities.readOnlyMode;
     field.disabled = blocked;
@@ -319,7 +321,7 @@ export function mountPanel(handlers) {
     if (cfg && health && drawer === 'connection') {
       close();
       setNotice('ok', '桥接已连接 · ' + (health.dsh?.ready ? 'DSH 就绪' : '等待 DSH'));
-    } else if (drawer === 'model' || (cfg && drawer === 'connection')) rerender();
+    } else if (drawer === 'model') rerender();
   }
   function render(props) {
     const prev = state.lastProps;
