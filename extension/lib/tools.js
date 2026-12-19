@@ -1,4 +1,4 @@
-import { el } from './dom.js';
+import { button, el } from './dom.js';
 import { isRunning } from './session.js';
 import { parsePairing } from './api.js';
 

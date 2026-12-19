@@ -3,7 +3,45 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createBridgeApi, isPluginProxyUrl, parsePairing, validateBridgeUrl } from '../extension/lib/api.js';
 import { createContextPicker } from '../extension/lib/context-picker.js';
-import { diffChunks } from '../extension/lib/tools.js';
+import { createTools, diffChunks } from '../extension/lib/tools.js';
+
+test('connection sheet renders the paste control and submits the pasted instance', async t => {
+  const nodes = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'document', original);
+    else delete globalThis.document;
+  });
+  globalThis.document = {
+    createTextNode: text => ({ textContent: text }),
+    createElement(tag) {
+      const node = {
+        tag, textContent: '',
+        setAttribute(name, value) { this[name] = value; },
+        addEventListener(name, handler) { this[name] = handler; },
+        appendChild(child) { this.textContent += child.textContent; },
+      };
+      nodes.push(node);
+      return node;
+    },
+  };
+  let submitted;
+  const tools = createTools({ connect: config => { submitted = config; } });
+  tools.render.connection({
+    capabilities: { warnings: [] }, connection: {},
+    config: { bridgeUrl: 'http://127.0.0.1:17381', pairToken: '' },
+  });
+  const button = text => nodes.find(n => n.tag === 'button' && n.textContent === text);
+  assert.equal(typeof button('粘贴').click, 'function');
+  const input = nodes.find(n => n.type === 'password');
+  const expected = { bridgeUrl: 'http://127.0.0.1:17382', pairToken: 'test-token' };
+  input.value = 'STCA1:' + JSON.stringify(expected);
+  input.input();
+  assert.equal(input.value, expected.pairToken);
+  assert.equal(nodes.find(n => n['aria-label'] === '桥接地址').value, expected.bridgeUrl);
+  await button('连接').click();
+  assert.deepEqual(submitted, expected);
+});
 
 test('one paste selects the correct local instance, retaining old token and explicit proxy support', () => {
   const direct = { bridgeUrl: 'http://127.0.0.1:17381', pairToken: 'old' };
