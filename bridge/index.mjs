@@ -4,6 +4,7 @@ import { createChatRunner } from './runner.mjs';
 import { stageJobWorkspace } from './skills.mjs';
 import { loadConfig } from './config.mjs';
 import { resolveJobStorage } from './storage.mjs';
+import { createWorkspaceManager } from './workspace.mjs';
 import { JobStore } from './store.mjs';
 import { createEccRunner } from './ecc.mjs';
 import { createBridgeServer } from './server.mjs';
@@ -24,9 +25,11 @@ try {
   console.warn('ECC unavailable at startup:', error.message);
 }
 const dsh = createDshManager(config);
-const runner = createChatRunner({ config, store, dshManager: dsh,
+const workspace = createWorkspaceManager({ config, store, dsh });
+await workspace.init();
+const runner = createChatRunner({ config, workspace, store, dshManager: dsh,
   refreshJobDiff: id => server.refreshJobDiff(id) });
-const server = createBridgeServer({ config, store, ecc, runner, dsh, stageWorkspaceFn: stageJobWorkspace });
+const server = createBridgeServer({ config, store, ecc, runner, dsh, workspace, stageWorkspaceFn: stageJobWorkspace });
 server.listen(config.port, loopback, () => {
   console.log('Endpoint http://' + loopback + ':' + config.port);
   console.log('Origins', [...config.origins].join(', '));

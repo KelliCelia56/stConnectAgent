@@ -227,6 +227,19 @@ export class DshClient {
     }
   }
 
+  async ensureWorkspace(dirPath) {
+    try {
+      const res = await this.rpc('workspace/create', { path: dirPath });
+      if (res?.workspace?.workspaceId) {
+        const { workspaceId, path, title } = res.workspace;
+        return { workspace: { workspaceId: String(workspaceId), path, title }, created: Boolean(res.created) };
+      }
+    } catch { /* Hosts without workspace support can still create a session by cwd. */ }
+    return null;
+  }
+
+  async listWorkspaces() { return []; }
+
   async listModels() {
     return { ...await this.rpc('models/catalog'), sharedInstanceWarning: this.mode !== 'self-hosted' };
   }

@@ -152,6 +152,8 @@ export function createBridgeApi({ getConfig, getHostHeaders, fetchImpl = globalT
   return {
     health: () => request('GET', '/v1/health'),
     models: () => request('GET', '/v1/models'),
+    getWorkspace: () => request('GET', '/v1/workspace'),
+    setWorkspace: body => request('POST', '/v1/workspace', { body }),
     pluginStatus: () => request('GET', '/status', { omitScope: true }),
     tunnelReconnect: () => request('POST', '/tunnel/reconnect', { body: {}, omitScope: true }),
     createJob: payload => request('POST', '/v1/jobs', {

@@ -38,7 +38,7 @@ export function apply(ctx, config = {}) {
         pairToken: state.handle.pairToken,
         tokenSource: state.handle.tokenSource,
         tokenFile: state.handle.tokenFile,
-        storage: state.handle.storage,
+        storage: state.handle.getStorage?.() ?? state.handle.storage,
         error: null
       };
     }
@@ -51,22 +51,58 @@ export function apply(ctx, config = {}) {
     return { ok: true, status: 'starting', endpoint: null, pairToken: null, tokenSource: null, tokenFile: null, error: null };
   }
 
+  function json(body, status = 200) {
+    return Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+  }
+
+  async function workspaceRoute(req) {
+    const { status, handle, error } = state;
+    if (status !== 'ready') return req.method === 'GET' ? json({ ok: false, status, error })
+      : json({ ok: false, error: error || 'bridge-not-ready' }, 503);
+    const { workspace, dsh } = handle;
+    let updated;
+    if (req.method === 'GET') updated = await workspace.getState();
+    else {
+      const body = await req.json();
+      updated = body?.reset === true ? await workspace.resetWorkspace() : await workspace.setWorkspace(body?.path);
+    }
+    return json({ ok: true, status: 'ready', pickerKind: dsh.directoryCapability(), ...updated });
+  }
+
+  async function directoryRoute(req) {
+    if (state.status !== 'ready') return json({ ok: false, error: 'bridge-not-ready' }, 503);
+    const { dsh } = state.handle;
+    const body = await req.json();
+    switch (body?.action) {
+      case 'pick': return json({ ok: true, path: await dsh.pickDirectory(req.signal) });
+      case 'list': return json({ ok: true, listing: await dsh.listDirectory(body.path, req.signal) });
+      case 'mkdir': return json({ ok: true, path: await dsh.createDirectory(body.path ?? body.parentPath, body.name) });
+      default: return json({ ok: false, error: 'invalid-directory-action' }, 400);
+    }
+  }
+
   if (typeof ctx.inject === 'function') {
     ctx.inject(['connection'], connCtx => {
       connCtx.effect(() => {
         if (typeof connCtx.connection?.fetch?.register !== 'function') return undefined;
-        return connCtx.connection.fetch.register({
-          path: '/api/st-connect-agent/pairing',
-          methods: ['GET'],
-          requestBody: 'buffered',
-          fetch: async () => new Response(JSON.stringify(pairingPayload()), {
-            status: 200,
-            headers: {
-              'content-type': 'application/json; charset=utf-8',
-              'cache-control': 'no-store'
+        // DSH fetch routes default to owner access. Never opt into public access.
+        const register = (name, methods, handler) => connCtx.connection.fetch.register({
+          path: '/api/st-connect-agent/' + name, methods, requestBody: 'buffered',
+          async fetch(req) {
+            try { return await handler(req); }
+            catch (err) {
+              const message = err instanceof SyntaxError ? 'invalid-json' : err.publicError || err.message || 'workspace-error';
+              return json({ ok: false, error: redactSecrets(message, [state.handle?.pairToken, config.pairToken,
+                process.env.STCA_PAIR_TOKEN]) }, err.publicError ? err.status : 400);
             }
-          })
+          }
         });
+        const dispose = [
+          register('pairing', ['GET'], () => json(pairingPayload())),
+          register('workspace', ['GET', 'POST'], workspaceRoute),
+          register('directory', ['POST'], directoryRoute)
+        ];
+        return () => { for (const remove of dispose) remove(); };
       });
     });
   }

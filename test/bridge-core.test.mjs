@@ -244,3 +244,79 @@ test('HTTP real ECC lifecycle, scoped access, refresh, export, Explorer and conf
   await request('jobs/' + next.jobId + '?deleteRepo=true&confirmJobId=' + next.jobId,'DELETE');
   await assert.rejects(stat(next.displayPath));
 });
+
+test('workspace API persists selection, rejects unsafe paths, and preserves jobs across switches', async t => {
+  const root = await temp(t), ecc = createEccRunner();
+  const ws1 = path.join(root, 'ws1'), ws2 = path.join(root, 'ws2');
+  const stateRoot = path.join(root, 'state');
+  const config = loadConfig({ argv: [], env: { STCA_JOBS_ROOT: ws1, STCA_STATE_ROOT: stateRoot,
+    STCA_PAIR_TOKEN: randomBytes(32).toString('hex') } });
+  const store = new JobStore(stateRoot);
+  let opened;
+  const server = createBridgeServer({ config, store, ecc,
+    launchExplorerFn(folder) { opened = folder; return 'launch-requested'; } });
+  server.listen(0, loopback);
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const endpoint = 'http://' + loopback + ':' + server.address().port + '/v1/';
+  async function request(url, method = 'GET', body, status = 200) {
+    const res = await fetch(endpoint + url, { method, headers: { origin, authorization: 'Bearer ' + config.pairToken,
+      'content-type': 'application/json', 'x-stca-user-scope': 'a' },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    const value = await res.json();
+    assert.equal(res.status, status, url + ' ' + JSON.stringify(value));
+    return value;
+  }
+
+  const initial = await request('workspace');
+  assert.equal(initial.isDefault, true);
+  assert.equal(initial.defaultPath, ws1);
+
+  for (const bad of ['relative/dir', path.parse(root).root, stateRoot, path.join(stateRoot, 'inside')]) {
+    await request('workspace', 'POST', { path: bad }, 400);
+  }
+  await request('workspace', 'POST', {}, 400);
+
+  const source = edge(), png = fixturePng(source);
+  const jobA = await request('jobs', 'POST', { pngBase64: png.toString('base64'),
+    owner: { userScope: 'a', avatar: 'test.png', cardName: source.name, chatId: 'chat-a' } }, 201);
+
+  const switched = await request('workspace', 'POST', { path: ws2 });
+  assert.equal(switched.isDefault, false);
+  assert.equal(switched.current.path, await (await import('node:fs/promises')).realpath(ws2));
+  const savedFile = path.join(stateRoot, 'workspace.json');
+  assert.equal(JSON.parse(await readFile(savedFile, 'utf8')).jobsRoot, switched.current.path);
+  if (process.platform !== 'win32') assert.equal((await stat(savedFile)).mode & 0o777, 0o600);
+  assert.equal((await request('health')).jobsRoot, switched.current.path);
+
+  const jobB = await request('jobs', 'POST', { pngBase64: png.toString('base64'),
+    owner: { userScope: 'a', avatar: 'test.png', cardName: source.name, chatId: 'chat-b' } }, 201);
+  assert.ok(jobB.displayPath.startsWith(switched.current.path + path.sep));
+
+  // Job A from ws1 remains readable, diffable, Explorer-openable, and deletable after switching to ws2
+  assert.equal((await request('jobs/' + jobA.jobId)).displayPath, jobA.displayPath);
+  await writeFile(path.join(jobA.displayPath, 'description.md'), revisedText);
+  assert.equal((await request('jobs/' + jobA.jobId + '/diff/refresh', 'POST', {})).canApply, true);
+  assert.equal((await request('explorer/open', 'POST', { jobId: jobA.jobId })).status, 'launch-requested');
+  assert.equal(opened, jobA.displayPath);
+  await request('jobs/' + jobA.jobId + '?deleteRepo=true&confirmJobId=' + jobA.jobId, 'DELETE');
+  await assert.rejects(stat(jobA.displayPath));
+
+  // Job B in ws2 remains intact; reset restores defaultPath
+  assert.equal((await request('jobs/' + jobB.jobId)).displayPath, jobB.displayPath);
+  const reset = await request('workspace', 'POST', { reset: true });
+  assert.equal(reset.isDefault, true);
+  assert.equal(reset.current.path, ws1);
+
+  // Saved workspace.json persists across server restarts
+  await request('workspace', 'POST', { path: ws2 });
+  const config2 = loadConfig({ argv: [], env: { STCA_JOBS_ROOT: ws1, STCA_STATE_ROOT: stateRoot,
+    STCA_PAIR_TOKEN: config.pairToken } });
+  const server2 = createBridgeServer({ config: config2, store: new JobStore(stateRoot), ecc });
+  server2.listen(0, loopback);
+  await once(server2, 'listening');
+  t.after(() => server2.close());
+  const res2 = await fetch('http://' + loopback + ':' + server2.address().port + '/v1/workspace', {
+    headers: { origin, authorization: 'Bearer ' + config.pairToken } });
+  assert.equal((await res2.json()).current.path, switched.current.path);
+});

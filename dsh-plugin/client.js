@@ -181,6 +181,65 @@ window.__ModuleLoader__.load({
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
         fontSize: '16px'
       },
+      input: {
+        width: '100%',
+        boxSizing: 'border-box',
+        padding: '8px 10px',
+        borderRadius: '8px',
+        border: '1px solid var(--dsw-alias-border-l3, rgba(128,128,128,0.3))',
+        background: 'var(--dsw-alias-bg-base, transparent)',
+        color: 'var(--dsw-alias-label-primary, inherit)',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        fontSize: '14px'
+      },
+      wsItem: {
+        width: '100%',
+        textAlign: 'left',
+        padding: '9px 11px',
+        borderRadius: '8px',
+        border: '1px solid var(--dsw-alias-border-l3, rgba(128,128,128,0.24))',
+        background: 'var(--dsw-alias-bg-base, transparent)',
+        color: 'var(--dsw-alias-label-primary, inherit)',
+        cursor: 'pointer',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '2px'
+      },
+      wsItemActive: {
+        borderColor: 'var(--dsw-alias-button-primary-fill, #2563eb)',
+        background: 'var(--dsw-alias-bg-layer-2, rgba(37,99,235,0.12))'
+      },
+      wsTitle: {
+        fontSize: '13px',
+        fontWeight: 600,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '8px'
+      },
+      wsPath: {
+        fontSize: '12px',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        color: 'var(--dsw-alias-label-secondary, rgba(128,128,128,0.9))',
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-all'
+      },
+      browseBox: {
+        padding: '10px',
+        borderRadius: '8px',
+        border: '1px solid var(--dsw-alias-border-l3, rgba(128,128,128,0.24))',
+        background: 'var(--dsw-alias-bg-base, transparent)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px'
+      },
+      browseList: {
+        maxHeight: '220px',
+        overflowY: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '4px'
+      },
       errorBox: {
         padding: '10px 12px',
         overflowWrap: 'anywhere',
@@ -196,12 +255,42 @@ window.__ModuleLoader__.load({
       const [data, setData] = useState(null);
       const [fetchError, setFetchError] = useState('');
       const [loading, setLoading] = useState(true);
-      const [revealed, setRevealed] = useState(false);
       const [copiedField, setCopiedField] = useState('');
       const [fallback, setFallback] = useState(null);
+      const [wsData, setWsData] = useState(null);
+      const [wsInput, setWsInput] = useState('');
+      const [wsBusy, setWsBusy] = useState(false);
+      const [wsError, setWsError] = useState('');
+      const [wsNotice, setWsNotice] = useState('');
+      const [browseOpen, setBrowseOpen] = useState(false);
+      const [browseListing, setBrowseListing] = useState(null);
+      const [mkdirName, setMkdirName] = useState('');
       const copyTimerRef = useRef(null);
       const retryTimerRef = useRef(null);
       const abortRef = useRef(null);
+
+      const loadWorkspace = useCallback(async (signal) => {
+        try {
+          const res = await fetch('/api/st-connect-agent/workspace', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal
+          });
+          const json = await res.json();
+          if (signal?.aborted) return;
+          if (!res.ok || !json?.ok) {
+            if (json?.status === 'starting') return;
+            setWsError(json?.error || (zh ? `读取改卡仓库失败（HTTP ${res.status}）` : `Failed to load workspace (HTTP ${res.status})`));
+            return;
+          }
+          setWsData(json);
+          setWsInput(json?.current?.path || '');
+          setWsError('');
+        } catch (err) {
+          if (signal?.aborted) return;
+          setWsError(err?.message || (zh ? '无法读取改卡仓库设置' : 'Unable to load workspace settings'));
+        }
+      }, [zh]);
 
       const loadPairing = useCallback(async () => {
         abortRef.current?.abort();
@@ -233,6 +322,8 @@ window.__ModuleLoader__.load({
           setFetchError('');
           if (json?.status === 'starting') {
             retryTimerRef.current = setTimeout(() => { void loadPairing(); }, 800);
+          } else if (json?.status === 'ready') {
+            void loadWorkspace(ac.signal);
           }
         } catch (err) {
           if (ac.signal.aborted) return;
@@ -240,7 +331,119 @@ window.__ModuleLoader__.load({
         } finally {
           if (!ac.signal.aborted) setLoading(false);
         }
+      }, [zh, loadWorkspace]);
+
+      const saveWorkspace = useCallback(async (body) => {
+        setWsBusy(true);
+        setWsError('');
+        setWsNotice('');
+        try {
+          const res = await fetch('/api/st-connect-agent/workspace', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          const json = await res.json();
+          if (!res.ok || !json?.ok) {
+            setWsError(json?.error || (zh ? `更新改卡仓库失败（HTTP ${res.status}）` : `Failed to update workspace (HTTP ${res.status})`));
+            return false;
+          }
+          setWsData(json);
+          setWsInput(json?.current?.path || '');
+          setData(prev => prev ? {
+            ...prev,
+            storage: { mode: json.current.storageMode, jobsRoot: json.current.path }
+          } : prev);
+          setWsNotice(body?.reset
+            ? (zh ? '已恢复默认改卡仓库目录。' : 'Reset to the default card workspace.')
+            : (zh ? '已更新改卡仓库并同步为 DSH 工作区。' : 'Card workspace updated and synced with DSH.'));
+          return true;
+        } catch (err) {
+          setWsError(err?.message || (zh ? '保存改卡仓库失败' : 'Failed to save workspace'));
+          return false;
+        } finally {
+          setWsBusy(false);
+        }
       }, [zh]);
+
+      const pickNativeFolder = useCallback(async () => {
+        setWsBusy(true);
+        setWsError('');
+        setWsNotice('');
+        try {
+          const res = await fetch('/api/st-connect-agent/directory', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'pick' })
+          });
+          const json = await res.json();
+          if (!res.ok || !json?.ok) {
+            setWsError(json?.error || (zh ? '打开系统文件夹选择器失败' : 'Failed to open folder picker'));
+            return;
+          }
+          if (json.path) await saveWorkspace({ path: json.path });
+        } catch (err) {
+          setWsError(err?.message || (zh ? '打开系统文件夹选择器失败' : 'Failed to open folder picker'));
+        } finally {
+          setWsBusy(false);
+        }
+      }, [zh, saveWorkspace]);
+
+      const browseDirectory = useCallback(async (dirPath) => {
+        setWsBusy(true);
+        setWsError('');
+        try {
+          const res = await fetch('/api/st-connect-agent/directory', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'list', ...(dirPath ? { path: dirPath } : {}) })
+          });
+          const json = await res.json();
+          if (!res.ok || !json?.ok) {
+            setWsError(json?.error || (zh ? '读取目录列表失败' : 'Failed to list directory'));
+            return;
+          }
+          setBrowseListing(json.listing);
+          setBrowseOpen(true);
+        } catch (err) {
+          setWsError(err?.message || (zh ? '读取目录列表失败' : 'Failed to list directory'));
+        } finally {
+          setWsBusy(false);
+        }
+      }, [zh]);
+
+      const createFolder = useCallback(async () => {
+        const name = mkdirName.trim();
+        if (!name || !browseListing?.path) return;
+        setWsBusy(true);
+        setWsError('');
+        try {
+          const res = await fetch('/api/st-connect-agent/directory', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'mkdir', path: browseListing.path, name })
+          });
+          const json = await res.json();
+          if (!res.ok || !json?.ok) {
+            setWsError(json?.error || (zh ? '新建文件夹失败' : 'Failed to create folder'));
+            return;
+          }
+          setMkdirName('');
+          await browseDirectory(json.path || browseListing.path);
+        } catch (err) {
+          setWsError(err?.message || (zh ? '新建文件夹失败' : 'Failed to create folder'));
+        } finally {
+          setWsBusy(false);
+        }
+      }, [zh, mkdirName, browseListing, browseDirectory]);
 
       useEffect(() => {
         void loadPairing();
@@ -329,54 +532,132 @@ window.__ModuleLoader__.load({
               : 'Contains the bridge address and pair token. Keep private and use only in your own SillyTavern.')
           ),
 
-          h('div', { style: styles.card },
-            h('div', { style: styles.cardLabel }, zh ? '分开复制（兼容旧版酒馆插件）' : 'Copy separately for older extensions'),
-            h('div', { style: styles.valueBox, 'data-testid': 'stca-token-display' },
-              token
-                ? (revealed ? token : '••••••••••••••••••••••••••••••')
-                : (zh ? '暂无可用凭据' : 'Not available yet')),
+          h('div', { style: styles.card, 'data-testid': 'stca-workspace-card' },
             h('div', { style: styles.row },
-              h('button', {
-                type: 'button',
-                style: styles.btn,
-                disabled: !token,
-                onClick: () => { void handleCopy('token', token); }
-              }, copiedField === 'token' ? (zh ? '已复制' : 'Copied') : (zh ? '复制配对凭据' : 'Copy Pair Token')),
-              h('button', {
-                type: 'button',
-                style: styles.btn,
-                disabled: !token,
-                onClick: () => setRevealed(v => !v)
-              }, revealed ? (zh ? '隐藏' : 'Hide') : (zh ? '显示' : 'Show'))
+              h('div', { style: { ...styles.cardLabel, marginRight: 'auto' } },
+                zh ? '改卡仓库（同步为 DSH 工作区）' : 'Card Workspace (Synced with DSH)'),
+              wsData?.current ? h('span', {
+                style: {
+                  ...styles.badge,
+                  color: wsData.current.registeredInDsh
+                    ? 'var(--dsw-alias-state-success-primary, #16a34a)'
+                    : 'var(--dsw-alias-label-secondary, inherit)'
+                }
+              }, wsData.current.registeredInDsh
+                ? (zh ? '已同步为 DSH 工作区' : 'Synced with DSH')
+                : (zh ? '创建任务时自动注册为 DSH 工作区' : 'Auto-registers on first job')) : null
             ),
-            fallback?.field === 'token' ? h('div', null,
-              h('div', { style: styles.muted }, zh ? '自动复制受限，请全选下方文本框手动复制：' : 'Clipboard unavailable. Select and copy manually:'),
-              h('input', {
-                type: 'text',
-                readOnly: true,
-                value: fallback.text,
-                style: styles.fallbackInput,
-                onClick: e => e.target.select()
-              })
+            h('div', { style: styles.valueBox, 'data-testid': 'stca-workspace-path' },
+              wsData?.current?.androidLogicalPath || wsData?.current?.displayPath || wsData?.current?.path ||
+                data?.storage?.jobsRoot || (zh ? '等待桥接服务就绪…' : 'Waiting for bridge…')),
+            h('div', { style: styles.muted },
+              zh ? '选择改卡仓库目录后会同步为 DSH 工作区，改卡会话将直接归入该工作区，不会进入「未分组」。切换后已有历史任务仍可正常打开。'
+                : 'Selected folder syncs as a DSH workspace so card-editing sessions are grouped inside it instead of Ungrouped. Existing jobs remain accessible.'),
+            wsError ? h('div', { style: styles.errorBox }, wsError) : null,
+            wsData?.warning ? h('div', { style: styles.errorBox },
+              zh ? '上次保存的改卡仓库暂不可用，已回退到默认目录：' + wsData.warning
+                : 'Saved workspace unavailable; using default path: ' + wsData.warning) : null,
+            wsNotice ? h('div', { style: { ...styles.muted, color: 'var(--dsw-alias-state-success-primary, #16a34a)' } }, wsNotice) : null,
+            wsData?.workspaces?.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+              h('div', { style: styles.muted }, zh ? '已有 DSH 工作区（点击切换）：' : 'Existing DSH workspaces (click to switch):'),
+              ...wsData.workspaces.map(w => h('button', {
+                key: w.workspaceId || w.path,
+                type: 'button',
+                disabled: wsBusy || status !== 'ready',
+                style: w.active ? { ...styles.wsItem, ...styles.wsItemActive } : styles.wsItem,
+                onClick: () => { void saveWorkspace({ path: w.path }); }
+              },
+                h('div', { style: styles.wsTitle },
+                  h('span', null, w.title || w.path),
+                  w.active ? h('span', { style: styles.badge }, zh ? '当前' : 'Active') : null
+                ),
+                h('div', { style: styles.wsPath }, w.path)
+              ))
             ) : null,
             h('div', { style: styles.row },
+              wsData?.pickerKind === 'native' ? h('button', {
+                type: 'button',
+                style: styles.btn,
+                disabled: wsBusy || status !== 'ready',
+                onClick: () => { void pickNativeFolder(); }
+              }, zh ? '选择文件夹…' : 'Pick folder…') : null,
+              wsData?.pickerKind === 'browse' ? h('button', {
+                type: 'button',
+                style: styles.btn,
+                disabled: wsBusy || status !== 'ready',
+                onClick: () => {
+                  if (browseOpen) setBrowseOpen(false);
+                  else void browseDirectory(wsData?.current?.path || '');
+                }
+              }, browseOpen ? (zh ? '收起浏览' : 'Close browser') : (zh ? '浏览文件夹…' : 'Browse folder…')) : null,
               h('button', {
                 type: 'button',
                 style: styles.btn,
-                disabled: !data?.endpoint,
-                onClick: () => { void handleCopy('endpoint', endpoint); }
-              }, copiedField === 'endpoint' ? (zh ? '已复制' : 'Copied') : (zh ? '复制地址' : 'Copy URL'))
+                disabled: wsBusy || status !== 'ready' || !wsData || wsData.isDefault,
+                onClick: () => { void saveWorkspace({ reset: true }); }
+              }, zh ? '恢复默认' : 'Reset to default')
             ),
-            fallback?.field === 'endpoint' ? h('div', null,
-              h('div', { style: styles.muted }, zh ? '自动复制受限，请全选下方文本框手动复制：' : 'Clipboard unavailable. Select and copy manually:'),
+            browseOpen && browseListing ? h('div', { style: styles.browseBox },
+              h('div', { style: styles.row },
+                ...(browseListing.crumbs || []).map(c => h('button', {
+                  key: c.path,
+                  type: 'button',
+                  style: { ...styles.btn, padding: '4px 8px', fontSize: '12px' },
+                  disabled: wsBusy,
+                  onClick: () => { void browseDirectory(c.path); }
+                }, c.name || c.path))
+              ),
+              h('div', { style: styles.browseList },
+                ...(browseListing.entries || []).filter(e => e.type !== 'file').map(e => h('button', {
+                  key: e.path || e.name,
+                  type: 'button',
+                  style: styles.wsItem,
+                  disabled: wsBusy,
+                  onClick: () => { void browseDirectory(e.path); }
+                }, e.name))
+              ),
+              h('div', { style: styles.row },
+                h('input', {
+                  type: 'text',
+                  value: mkdirName,
+                  placeholder: zh ? '新建子文件夹名称' : 'New subfolder name',
+                  style: { ...styles.input, flex: '1 1 160px' },
+                  onChange: e => setMkdirName(e.target.value)
+                }),
+                h('button', {
+                  type: 'button',
+                  style: styles.btn,
+                  disabled: wsBusy || !mkdirName.trim(),
+                  onClick: () => { void createFolder(); }
+                }, zh ? '新建文件夹' : 'New folder'),
+                h('button', {
+                  type: 'button',
+                  style: styles.btnPrimary,
+                  disabled: wsBusy || !browseListing.path,
+                  onClick: () => {
+                    void saveWorkspace({ path: browseListing.path }).then(ok => {
+                      if (ok) setBrowseOpen(false);
+                    });
+                  }
+                }, zh ? '选择当前目录' : 'Select this folder')
+              )
+            ) : null,
+            h('div', { style: styles.row },
               h('input', {
                 type: 'text',
-                readOnly: true,
-                value: fallback.text,
-                style: styles.fallbackInput,
-                onClick: e => e.target.select()
-              })
-            ) : null
+                value: wsInput,
+                placeholder: zh ? '输入目录绝对路径（支持 ~/...）' : 'Absolute directory path (supports ~/...)',
+                'aria-label': zh ? '改卡仓库路径' : 'Card workspace path',
+                style: { ...styles.input, flex: '1 1 240px' },
+                onChange: e => setWsInput(e.target.value)
+              }),
+              h('button', {
+                type: 'button',
+                style: styles.btnPrimary,
+                disabled: wsBusy || status !== 'ready' || !wsInput.trim(),
+                onClick: () => { void saveWorkspace({ path: wsInput.trim() }); }
+              }, zh ? '应用路径' : 'Apply path')
+            )
           ),
 
           h('details', { style: styles.muted },

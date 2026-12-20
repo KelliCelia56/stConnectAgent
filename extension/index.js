@@ -30,6 +30,7 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
   let connection = { status: 'idle' };
   let checkId = 0;
   let modelsCache = null;
+  let workspaceCache = null;
   let pluginStatusCache = null;
 
   function getSettings() {
@@ -91,7 +92,7 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
       if (id !== checkId) return;
       if (!health?.ok || !health.dsh) throw new Error('该地址没有返回改卡 Agent 的状态，请检查桥接端口');
       if (cfg) saveConnectionConfig(candidate);
-      modelsCache = pluginStatusCache = null;
+      modelsCache = workspaceCache = pluginStatusCache = null;
       connection = { status: health.dsh?.ready ? 'ready' : 'waiting', health };
       refreshUiState();
     } catch (error) {
@@ -105,10 +106,15 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
       pluginStatusCache = status;
       refreshUiState();
     }).catch(() => {});
-    // A slow model catalogue should not delay restoring the active conversation.
+    // A slow model catalogue or workspace lookup should not delay restoring the active conversation.
     void api.models().then(models => {
       if (id !== checkId) return;
       modelsCache = models;
+      refreshUiState();
+    }).catch(() => {});
+    void api.getWorkspace().then(ws => {
+      if (id !== checkId) return;
+      workspaceCache = ws;
       refreshUiState();
     }).catch(() => {});
     await session.restore();
@@ -148,6 +154,7 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
       snapshot,
       config: getConfig(),
       models: modelsCache,
+      workspace: workspaceCache,
       pluginStatus: pluginStatusCache,
       canUndoChatRule: Boolean(chatUndo),
       canUndoOriginalCard: Boolean(cardUndo && cardUndo.avatar === snapshot.avatar),
@@ -295,6 +302,16 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
       onListTree: async (relPath = '') => api.repoTree(session.job.jobId, { path: relPath }),
       onReadFile: async (relPath, offset = 0) => api.repoFile(session.job.jobId, { path: relPath, offset }),
       onOpenExplorer: async jobId => api.openExplorer(jobId),
+      onRefreshWorkspace: async () => {
+        workspaceCache = await api.getWorkspace();
+        refreshUiState();
+        return workspaceCache;
+      },
+      onSetWorkspace: async body => {
+        workspaceCache = await api.setWorkspace(body);
+        refreshUiState();
+        return workspaceCache;
+      },
       onListJobs: async q => api.listJobs(q ? { q } : {}),
       onDeleteJob: async (jobId, opts) => {
         const res = await api.deleteJob(jobId, opts);

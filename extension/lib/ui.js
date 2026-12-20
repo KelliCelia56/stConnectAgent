@@ -8,7 +8,7 @@ import { isRunning } from './session.js';
 
 const titles = {
   history: '历史对话', connection: '连接设置', context: '聊天摘录', confirm: '发送前确认',
-  model: '选择模型', permission: '本轮权限', menu: '更多选项', rules: '仅此聊天', diff: '审阅改动', repo: '角色仓库',
+  model: '选择模型', permission: '本轮权限', menu: '更多选项', rules: '仅此聊天', diff: '审阅改动', repo: '角色仓库', workspace: '改卡仓库',
 };
 const statuses = { idle: '未配对', checking: '连接中', ready: '已连接', waiting: '等待 DSH', error: '连接失败' };
 
@@ -172,6 +172,7 @@ export function mountPanel(handlers) {
     closeButton.focus({ preventScroll: true });
     if (which === 'history') void tools.refreshHistory();
     if (which === 'repo' && state.lastProps.job) void tools.loadRepoTree('');
+    if (which === 'workspace' && state.lastProps.connection?.health) void tools.refreshWorkspace();
   }
   function rerender(top = false) {
     if (!drawer || destroy) return;
@@ -206,6 +207,7 @@ export function mountPanel(handlers) {
       body.append(
         line('查看改动', 'file-lines', () => open('diff'), job?.diff?.fieldDiffs?.length ? job.diff.fieldDiffs.length + ' 处' : ''),
         line('仅此聊天', 'comment-dots', () => open('rules'), snapshot.ruleEnabled ? '已启用' : '未启用', !targetMatches),
+        line('改卡仓库', 'folder-tree', () => open('workspace'), props.workspace?.current?.workspaceTitle || ''),
         line('角色仓库', 'folder-open', () => open('repo')),
         line('连接设置', 'plug', () => open('connection'), statusLabel.textContent),
       );
@@ -362,6 +364,7 @@ export function mountPanel(handlers) {
     if (drawer === 'diff' && (prev?.job?.diff !== props.job?.diff || prev?.canUndoOriginalCard !== props.canUndoOriginalCard)) rerender();
     if (drawer === 'rules' && prev?.snapshot.ruleRevision !== props.snapshot.ruleRevision) rerender();
     if (drawer === 'model' && prev?.models !== props.models) rerender();
+    if (drawer === 'workspace' && prev?.workspace !== props.workspace) rerender();
   }
   const isOpen = () => !root.classList.contains('stca-hidden');
   return {

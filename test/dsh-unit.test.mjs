@@ -232,6 +232,55 @@ test('Permission gate, standard agentPreset, context turn-1 vs turn-2, wait turn
   assert.ok(ev.events.length >= 2);
 });
 
+test('runner creates DSH workspace sessions without cwd and scopes turn 1 prompt to repo relative path', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'stca-runner-ws-'));
+  const jobsRoot = path.join(dir, 'jobs');
+  const stateRoot = path.join(dir, 'state');
+  const store = new JobStore(stateRoot);
+  const jobId = store.createJobId();
+  const repoFolder = path.join(jobsRoot, jobId, 'CardA');
+  await mkdir(repoFolder, { recursive: true });
+  await writeFile(path.join(repoFolder, '_metadata.yaml'), 'spec: chara_card_v3\n');
+  const owner = { userScope: 'u1', avatar: 'a.png', cardName: 'CardA', chatId: 'c1' };
+  await store.saveMeta({ jobId, owner, repoDir: 'CardA', jobsRoot, createdAt: new Date().toISOString(),
+    internalFiles: {}, diff: { treeDigest: 'abc' } });
+  await store.saveJson(store.jobPaths(jobId).sourceMeta, { owner, contextMessages: [], worldbooks: [] });
+
+  const mock = await startMockDsh(({ method, body }) => {
+    const req = body.payload?.args?.request;
+    if (method === 'workspace/create') return { workspace: { workspaceId: 'ws-123', path: req.path, title: 'jobs' }, created: true };
+    if (method === 'session/create') return { sessionId: 'sess-ws-1', agentPreset: req.agentPreset };
+    if (method === 'permissionPresets/catalog') return { options: [{ value: 'workspace-write' }] };
+    if (method === 'permissionPresets/set') return { currentValue: req.preset };
+    if (method === 'session/projections') return { asOfSeq: 1, values: { permissions: { currentValue: 'workspace-write' } } };
+    if (method === 'session/prompt') return { accepted: true };
+    return {};
+  });
+  t.after(async () => {
+    mock.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const dsh = createDshManager({ dshMode: 'external', dshUrl: mock.origin, dshToken: 'tok-initial' });
+  const runner = createChatRunner({ store, dshManager: dsh, jobsRoot, refreshJobDiff: async () => ({}) });
+  await runner.send({ jobId, job: await store.getMeta(jobId), message: 'First edit', permissionPreset: 'workspace-write' });
+
+  const wsCall = mock.calls.find(c => c.method === 'workspace/create');
+  assert.ok(wsCall?.args?.request?.path);
+  const createCall = mock.calls.find(c => c.method === 'session/create');
+  assert.deepEqual(createCall.args.request, { workspaceId: 'ws-123', agentPreset: 'standard' });
+  const saved = await store.getMeta(jobId);
+  assert.equal(saved.workspaceId, 'ws-123');
+  assert.equal(saved.sessionCwd, wsCall.args.request.path);
+  const prompt1 = mock.calls.findLast(c => c.method === 'session/prompt').args.request.content[0].text;
+  assert.ok(prompt1.includes(jobId + '/CardA'));
+  assert.ok(prompt1.includes(jobId + '/CardA/AGENTS.md'));
+
+  await runner.send({ jobId, job: await store.getMeta(jobId), message: 'Follow up', permissionPreset: 'workspace-write' });
+  const prompt2 = mock.calls.findLast(c => c.method === 'session/prompt').args.request.content[0].text;
+  assert.equal(prompt2, 'Follow up');
+});
+
 test('extractChatRuleSuggestion parses latest valid block and ignores malformed JSON', () => {
   const md = [
     '```stca-chat-rule\n{ bad json\n```',

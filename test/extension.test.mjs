@@ -41,6 +41,70 @@ test('connection sheet renders the paste control and submits the pasted instance
   assert.equal(nodes.find(n => n['aria-label'] === '桥接地址').value, expected.bridgeUrl);
   await button('连接').click();
   assert.deepEqual(submitted, expected);
+  assert.equal(nodes.some(n => String(n.textContent).includes('旧版 DSH')), false);
+});
+
+test('workspace API and ST workspace drawer switch, apply, and reset DSH-synced workspaces', async t => {
+  const calls = [];
+  const api = createBridgeApi({
+    getConfig: () => ({ bridgeUrl: 'http://127.0.0.1:17381', pairToken: 'tok-abc', userScope: 'user-a' }),
+    fetchImpl: async (url, init) => {
+      calls.push({ url, method: init.method, body: init.body && JSON.parse(init.body) });
+      return { ok: true, status: 200, json: async () => ({ current: { path: '/cards' }, workspaces: [] }) };
+    },
+  });
+  await api.getWorkspace();
+  await api.setWorkspace({ path: '/cards2' });
+  assert.deepEqual(calls.map(c => [c.method, c.url, c.body]), [
+    ['GET', 'http://127.0.0.1:17381/v1/workspace', undefined],
+    ['POST', 'http://127.0.0.1:17381/v1/workspace', { path: '/cards2' }],
+  ]);
+
+  const nodes = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'document', original);
+    else delete globalThis.document;
+  });
+  globalThis.document = {
+    createTextNode: text => ({ textContent: text }),
+    createElement(tag) {
+      const node = {
+        tag, textContent: '',
+        setAttribute(name, value) { this[name] = value; },
+        addEventListener(name, handler) { this[name] = handler; },
+        appendChild(child) { this.textContent += child.textContent; },
+      };
+      nodes.push(node);
+      return node;
+    },
+  };
+  const updates = [];
+  const tools = createTools({
+    handlers: { onSetWorkspace: async body => { updates.push(body); } },
+    state: { lastProps: {} },
+    rerender() {},
+    runBusy: async fn => fn(),
+    setNotice() {},
+  });
+  tools.render.workspace({
+    connection: { health: { ok: true } },
+    workspace: {
+      isDefault: false,
+      current: { path: '/cards', displayPath: '/cards', registeredInDsh: true, workspaceTitle: 'cards' },
+      workspaces: [
+        { workspaceId: 'w1', path: '/cards', title: 'cards', active: true },
+        { workspaceId: 'w2', path: '/other', title: 'other', active: false },
+      ],
+    },
+  });
+  const btn = text => nodes.find(n => n.tag === 'button' && String(n.textContent).includes(text));
+  await btn('other').click();
+  const input = nodes.find(n => n['aria-label'] === '改卡仓库路径');
+  input.value = '/custom';
+  await btn('设为改卡仓库').click();
+  await btn('恢复默认').click();
+  assert.deepEqual(updates, [{ path: '/other' }, { path: '/custom' }, { reset: true }]);
 });
 
 test('one paste selects the correct local instance, retaining old token and explicit proxy support', () => {

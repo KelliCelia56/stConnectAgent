@@ -58,10 +58,11 @@ test('Mode A real dsh and ECC through bridge HTTP', { skip: !enabled, timeout: 1
   const edgeCard = makeCard();
   Object.assign(edgeCard.data, { group_only_greetings: ['group'], p0_extra: { retained: true } });
   edgeCard.data.extensions.world = '';
-  const { jobId, displayPath } = await request('jobs', {
+  const { jobId, displayPath, repoDir } = await request('jobs', {
     pngBase64: fixturePng(edgeCard).toString('base64'),
     owner: { userScope: 'test', avatar: 'test.png', cardName: edgeCard.name, chatId: 'test' }
   }, 201);
+  const relCard = jobId + '/' + repoDir;
   const job = (route, ...args) => request('jobs/' + jobId + '/' + route, ...args);
   const send = (task, permissionPreset) => job('chat/send', { message: 'P0_TASK ' + task, permissionPreset });
   const wait = afterSeq => job('chat/wait', { afterSeq, timeoutMs: 20000 });
@@ -73,21 +74,29 @@ test('Mode A real dsh and ECC through bridge HTTP', { skip: !enabled, timeout: 1
   assert.ok(first.events.some(e => e.text === 'FIRST_ONLY'));
   assert.ok((await request('health')).dsh.ready);
   const rule = { title: 'chat', text: 'Stay brief', reason: 'local' };
-  const actions = [['read', { file_path: 'description.md' }],
-    ['edit', { file_path: 'description.md', old_string: edgeCard.description, new_string: revisedText }],
+  const actions = [['read', { file_path: relCard + '/description.md' }],
+    ['edit', { file_path: relCard + '/description.md', old_string: edgeCard.description, new_string: revisedText }],
     ['write', { file_path: '../outside.md', content: 'denied' }],
     '```stca-chat-rule\n' + JSON.stringify(rule) + '\n```'];
   mock.next = () => actions.shift() || 'end';
   await send('edit', 'workspace-write');
-  assert.equal((await store.getMeta(jobId)).verifiedPermissionPreset, 'workspace-write');
+  const jobMeta = await store.getMeta(jobId);
+  assert.equal(jobMeta.verifiedPermissionPreset, 'workspace-write');
+  assert.ok(jobMeta.workspaceId, 'Session should be attached to a DSH workspace');
   const second = await wait(first.cursor);
   assert.equal(second.turnEndKind, 'completed');
   assert.ok(second.cursor > first.cursor && !second.events.some(e => e.text === 'FIRST_ONLY'));
   assert.deepEqual(second.chatRuleSuggestion, rule);
   assert.ok(mock.toolResults.some(s => s.includes('file access denied under workspace-write mode')),
     'Unexpected toolResults: ' + JSON.stringify(mock.toolResults));
-  await assert.rejects(readFile(path.join(displayPath, '../outside.md')), { code: 'ENOENT' });
+  await assert.rejects(readFile(path.join(jobsRoot, '../outside.md')), { code: 'ENOENT' });
   assert.equal(await readFile(path.join(displayPath, 'description.md'), 'utf8'), revisedText);
+  const wsStore = JSON.parse(await readFile(path.join(config.dshHome, 'storages', 'workspace.json'), 'utf8'));
+  const realJobsRoot = await realpath(jobsRoot);
+  const wsEntry = Object.values(wsStore.tables?.workspaces || wsStore.workspaces || {}).find(w => w.path === realJobsRoot ||
+    (process.platform === 'win32' && w.path?.toLowerCase() === realJobsRoot.toLowerCase()));
+  assert.ok(wsEntry, 'jobsRoot should be registered in DSH workspace.json');
+  assert.ok(wsEntry.sessionIds?.includes(jobMeta.dshSessionId), 'Session should belong to jobsRoot workspace');
   assert.ok((await job('chat/events?maxMessages=20')).records.some(e => e.kind === 'completed'));
   mock.next = () => 'hold';
   await send('hold');

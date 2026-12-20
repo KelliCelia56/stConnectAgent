@@ -133,7 +133,7 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
           el('summary', {}, ['桥接地址 · ', destination]),
           el('div', { class: 'stca-field-row' }, [urlInput]),
           el('div', { class: 'stca-row-actions' }, [directBtn, proxyBtn]),
-          el('p', { class: 'stca-muted', text: '旧版 DSH 可分别填写桥接地址和配对凭据。服务端插件已配置凭据时可留空。' }),
+          el('p', { class: 'stca-muted', text: '使用 ST 服务端插件或独立桥接时，可展开手动填写桥接地址与凭据；服务端插件已配置凭据时可留空。' }),
         ]),
         el('div', { class: 'stca-row-actions' }, [
           connectBtn,
@@ -637,8 +637,104 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
     ]);
   }
 
+  async function refreshWorkspace() {
+    if (!handlers.onRefreshWorkspace) return;
+    await runBusy(() => handlers.onRefreshWorkspace());
+    rerender();
+  }
+
+  function renderWorkspace({ workspace, connection }) {
+    if (!connection?.health) {
+      return el('div', { class: 'stca-tab-body' }, [
+        el('div', { class: 'stca-muted', text: '请先在「连接设置」连接桥接服务，再查看或切换改卡仓库。' }),
+      ]);
+    }
+    const current = workspace?.current || null;
+    const workspaces = workspace?.workspaces || [];
+    const currentPath = current?.androidLogicalPath || current?.displayPath || current?.path || '';
+    const pathInput = el('input', {
+      class: 'stca-input stca-mono',
+      type: 'text',
+      placeholder: '输入本机目录绝对路径（支持 ~/...）',
+      value: state.workspaceInput ?? current?.path ?? '',
+      'aria-label': '改卡仓库路径',
+      onInput: e => { state.workspaceInput = e.target.value; },
+    });
+    const children = [];
+    if (workspace?.warning) {
+      children.push(el('div', { class: 'stca-banner stca-banner-warn', text: '上次保存的改卡仓库暂不可用，已回退至默认目录：' + workspace.warning }));
+    }
+    children.push(el('div', { class: 'stca-card' }, [
+      el('div', { class: 'stca-row-actions' }, [
+        el('div', { class: 'stca-card-title', text: '当前改卡仓库' }),
+        el('span', {
+          class: current?.registeredInDsh ? 'stca-badge stca-badge-ok' : 'stca-badge',
+          text: current?.registeredInDsh ? '已同步为 DSH 工作区' : '自动同步为 DSH 工作区',
+        }),
+      ]),
+      el('div', { class: 'stca-mono', text: currentPath || '正在读取…' }),
+      el('div', { class: 'stca-muted', text: '所选目录会同步注册为 DSH 工作区，后续新建改卡会话将归入该工作区，不会落入「未分组」。已有历史任务仍可正常打开。' }),
+    ]));
+    if (workspaces.length) {
+      children.push(el('div', { class: 'stca-card' }, [
+        el('div', { class: 'stca-card-title', text: '已有 DSH 工作区' }),
+        ...workspaces.map(w => el('button', {
+          class: 'stca-line',
+          type: 'button',
+          onClick: () => void runBusy(async () => {
+            await handlers.onSetWorkspace({ path: w.path });
+            state.workspaceInput = null;
+            setNotice('ok', '已切换改卡仓库并同步为 DSH 工作区');
+            rerender();
+          }),
+        }, [
+          el('span', { text: w.title || w.path }),
+          el('small', { text: w.active ? '当前' : w.path }),
+        ])),
+      ]));
+    }
+    children.push(el('div', { class: 'stca-card' }, [
+      el('div', { class: 'stca-card-title', text: '指定其他目录' }),
+      pathInput,
+      el('div', { class: 'stca-row-actions' }, [
+        el('button', {
+          class: 'stca-btn stca-btn-primary stca-btn-sm',
+          type: 'button',
+          text: '设为改卡仓库',
+          onClick: () => void runBusy(async () => {
+            const target = pathInput.value.trim();
+            if (!target) { setNotice('warn', '请先输入目录路径'); return; }
+            await handlers.onSetWorkspace({ path: target });
+            state.workspaceInput = null;
+            setNotice('ok', '已设置改卡仓库并同步为 DSH 工作区');
+            rerender();
+          }),
+        }),
+        el('button', {
+          class: 'stca-btn stca-btn-sm',
+          type: 'button',
+          text: '恢复默认',
+          disabled: !workspace || workspace.isDefault,
+          onClick: () => void runBusy(async () => {
+            await handlers.onSetWorkspace({ reset: true });
+            state.workspaceInput = null;
+            setNotice('ok', '已恢复默认改卡仓库');
+            rerender();
+          }),
+        }),
+        el('button', {
+          class: 'stca-btn stca-btn-sm',
+          type: 'button',
+          text: '刷新',
+          onClick: () => void refreshWorkspace(),
+        }),
+      ]),
+    ]));
+    return el('div', { class: 'stca-tab-body' }, children);
+  }
+
   return {
-    render: { connection: renderConnection, rules: renderRules, diff: renderDiffTab, repo: renderRepoTab, history: renderHistoryTab },
-    refreshHistory, loadRepoTree,
+    render: { connection: renderConnection, workspace: renderWorkspace, rules: renderRules, diff: renderDiffTab, repo: renderRepoTab, history: renderHistoryTab },
+    refreshHistory, loadRepoTree, refreshWorkspace,
   };
 }

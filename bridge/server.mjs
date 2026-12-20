@@ -1,3 +1,4 @@
+import { createWorkspaceManager, validateStatePath } from './workspace.mjs';
 import http from 'node:http';
 import path from 'node:path';
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises';
@@ -32,35 +33,23 @@ async function ensurePrivateRoot(store, jobsRoot) {
   await mkdir(store.stateRoot, { recursive: true, mode: 0o700 });
   const state = await realpath(store.stateRoot);
   const jobs = await realpath(jobsRoot);
-  const relative = path.relative(jobs, state);
-  if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))
-    fail(500, 'unsafe-state-root');
+  await validateStatePath(state, jobs);
   const privateJobs = path.join(state, 'jobs');
   await mkdir(privateJobs, { recursive: true, mode: 0o700 });
   if (!(await lstat(privateJobs)).isDirectory() || !path.relative(jobs, await realpath(privateJobs)))
     fail(500, 'unsafe-state-root');
-  for (let dir = state; ; dir = path.dirname(dir)) {
-    try {
-      await lstat(path.join(dir, '.git'));
-      fail(500, 'state-inside-git');
-    } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    if (dir === path.dirname(dir)) break;
-  }
 }
 
-export function createBridgeServer({ config, store, ecc, dsh = null, runner = null,
+export function createBridgeServer({ config, store, ecc, dsh = null, runner = null, workspace = null,
   stageWorkspaceFn = null, launchExplorerFn = launchExplorer }) {
-  const { jobsRoot, maxUploadBytes } = config;
+  const { maxUploadBytes } = config;
+  const workspaceMgr = workspace ?? createWorkspaceManager({ config, store, dsh });
+  const initialized = workspace ? null : workspaceMgr.init();
   const origins = parseAllowedOrigins(config.origins ?? config.allowedOrigins);
   const authorized = createBearerChecker(config.pairToken ?? config.token);
   const busy = new Set();
-  const explorerEnv = {
-    STCA_ANDROID_STORAGE_ROOT: config.androidStorageRoot,
-    STCA_ANDROID_FILE_MANAGER: config.androidFileManager,
-    SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
-  };
-  const display = repo => displayPathsForRepo(repo, explorerEnv);
-  const resolve = job => resolveVerifiedRepo(jobsRoot, job.jobId, job.repoDir);
+  const display = (repo, job) => displayPathsForRepo(repo, workspaceMgr.explorerEnvFor(job));
+  const resolve = async job => resolveVerifiedRepo(await workspaceMgr.resolveJobRoot(job), job.jobId, job.repoDir);
 
   // ECC writes to a unique private basename. Publish only complete JSON through the store.
   async function build(repo, file) {
@@ -80,6 +69,7 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
     const png = Buffer.from(body.pngBase64, 'base64');
     if (png.toString('base64') !== body.pngBase64) fail(400, 'invalid-base64');
     const sourceCard = extractPrimaryCard(splitCardPng(png).payloads);
+    const { jobsRoot, androidStorageRoot } = workspaceMgr.getActive();
     await ensurePrivateRoot(store, jobsRoot);
     const jobId = store.createJobId(), paths = store.jobPaths(jobId);
     await store.saveBuffer(paths.source, png);
@@ -96,9 +86,10 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
       const baselineCard = await build(repo, paths.baseline);
       const diff = computeStage2Diff({ sourceCard, baselineCard, candidateCard: baselineCard,
         baselineTree, currentTree: baselineTree, internalFiles });
-      const meta = { jobId, owner, repoDir, createdAt: timestamp(), contextCount: contextMessages.length, internalFiles, diff };
+      const meta = { jobId, owner, repoDir, jobsRoot, ...(androidStorageRoot && { androidStorageRoot }),
+        createdAt: timestamp(), contextCount: contextMessages.length, internalFiles, diff };
       await store.saveMeta(meta);
-      return { ...meta, ...display(repo) };
+      return { ...meta, ...display(repo, meta) };
     } catch (e) {
       await store.deleteMeta(jobId);
       throw e;
@@ -161,6 +152,7 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
     const { method } = req;
     if (method === 'OPTIONS') { res.statusCode = 204; return; }
     if (!authorized(req.headers.authorization)) fail(401, 'unauthorized');
+    await initialized;
     const scope = req.headers['x-stca-user-scope'];
     const { pathname, searchParams: query } = new URL(req.url, origin);
     const route = method + ' ' + pathname;
@@ -168,10 +160,18 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
       const status = typeof dsh?.status === 'function' ? await dsh.status() : dsh?.status;
       let eccVersion = null;
       try { eccVersion = await ecc.probeEcc(); } catch {}
-      return { ok: true, version: '0.1.4', eccVersion, jobsRoot,
+      return { ok: true, version: '0.1.5', eccVersion, jobsRoot: workspaceMgr.getJobsRoot(),
+        workspace: (await workspaceMgr.getState()).current,
         dsh: { configured: !!dsh, mode: status?.mode, connected: !!status?.connected,
           ready: !!status?.ready, version: status?.version ?? null, warning: status?.warning,
           reconnectCount: status?.reconnectCount ?? 0 } };
+    }
+    if (route === 'GET /v1/workspace') return workspaceMgr.getState();
+    if (route === 'POST /v1/workspace') {
+      const body = await readJsonBody(req, { maxBytes: 4096 });
+      if (body.reset === true) return workspaceMgr.resetWorkspace();
+      if (typeof body.path === 'string') return workspaceMgr.setWorkspace(body.path);
+      fail(400, 'invalid-workspace-request');
     }
     if (route === 'GET /v1/models') {
       if (!dsh) missingDsh();
@@ -185,9 +185,9 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
       const job = await store.getMeta(jobId);
       if (job && scope !== undefined && scope !== job.owner.userScope) fail(403, 'scope');
       let repo;
-      try { repo = await resolveVerifiedRepo(jobsRoot, jobId, job?.repoDir); }
+      try { repo = await resolve(job ?? { jobId }); }
       catch { fail(404, 'repository-unavailable'); }
-      try { return { jobId, name: repo.name, status: await launchExplorerFn(repo.folder, explorerEnv) }; }
+      try { return { jobId, name: repo.name, status: await launchExplorerFn(repo.folder, workspaceMgr.explorerEnvFor(job)) }; }
       catch { fail(502, 'launch-failed'); }
     }
     if (route === 'POST /v1/jobs') {
@@ -213,7 +213,7 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
       const paths = store.jobPaths(jobId);
       if (action === 'DELETE') {
         const deleteRepo = query.get('deleteRepo') === 'true' && query.get('confirmJobId') === jobId;
-        if (deleteRepo) await removeJobRepository(jobsRoot, jobId, job.repoDir);
+        if (deleteRepo) await removeJobRepository(await workspaceMgr.resolveJobRoot(job), jobId, job.repoDir);
         await store.deleteMeta(jobId);
         return { ok: true, repoDeleted: deleteRepo };
       }
@@ -250,7 +250,7 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
           diff.canApply = false;
         }
         if (action === 'GET/diff') return diff;
-        return { ...job, ...display(repo), events: await store.readEvents(jobId) };
+        return { ...job, ...display(repo, job), events: await store.readEvents(jobId) };
       }
       fail(404, 'not-found');
     } finally { if (lock) busy.delete(jobId); }

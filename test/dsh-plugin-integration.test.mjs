@@ -112,9 +112,10 @@ test('real DSH hosts the bridge and edits a card with downgraded permissions',
     edgeCard.data.extensions.world = '';
     const job = await request('jobs', { pngBase64: fixturePng(edgeCard).toString('base64'),
       owner: { userScope: 'test', avatar: 'test.png', cardName: edgeCard.name, chatId: 'test' } }, 201);
+    const relCard = job.jobId + '/' + job.repoDir;
     const rule = { title: 'Chat', text: 'Stay brief', reason: 'Local preference' };
     const actions = [
-      ['edit', { file_path: 'description.md', old_string: edgeCard.description, new_string: revisedText }],
+      ['edit', { file_path: relCard + '/description.md', old_string: edgeCard.description, new_string: revisedText }],
       ['write', { file_path: '../outside.md', content: 'denied' }],
       '```stca-chat-rule\n' + JSON.stringify(rule) + '\n```'
     ];
@@ -124,6 +125,7 @@ test('real DSH hosts the bridge and edits a card with downgraded permissions',
     assert.equal(sent.permissionPreset, 'workspace-write');
     const meta = JSON.parse(await readFile(path.join(stateRoot, 'jobs', job.jobId, 'meta.json'), 'utf8'));
     assert.equal(meta.verifiedPermissionPreset, 'workspace-write');
+    assert.ok(meta.workspaceId, 'In-process session should be attached to a DSH workspace');
     let turn;
     for (let i = 0; i < 3; i++) {
       turn = await chat('wait', { afterSeq: turn?.cursor ?? 0, timeoutMs: 15000 });
@@ -133,8 +135,14 @@ test('real DSH hosts the bridge and edits a card with downgraded permissions',
     assert.deepEqual(turn.chatRuleSuggestion, rule);
     assert.ok(mock.toolResults.some(result => result.includes('file access denied under workspace-write mode')));
     const repo = path.join(jobsRoot, job.jobId, job.repoDir);
-    await assert.rejects(readFile(path.join(repo, '../outside.md')), { code: 'ENOENT' });
+    await assert.rejects(readFile(path.join(jobsRoot, '../outside.md')), { code: 'ENOENT' });
     assert.equal(await readFile(path.join(repo, 'description.md'), 'utf8'), revisedText);
+    const wsStore = JSON.parse(await readFile(path.join(dshHome, 'storages', 'workspace.json'), 'utf8'));
+    const realJobsRoot = await realpath(jobsRoot);
+    const wsEntry = Object.values(wsStore.tables?.workspaces || wsStore.workspaces || {}).find(w => w.path === realJobsRoot ||
+      (process.platform === 'win32' && w.path?.toLowerCase() === realJobsRoot.toLowerCase()));
+    assert.ok(wsEntry, 'jobsRoot should be registered in DSH workspace.json');
+    assert.ok(wsEntry.sessionIds?.includes(meta.dshSessionId), 'Session should belong to jobsRoot workspace');
   });
 
 const hasPnpm = Boolean(enabled) && spawnSync(
@@ -312,4 +320,27 @@ test('real DSH installs the repo as a Git dsh.bundle and boots without ECC',
     assert.equal(pairing.pairToken, bridgeToken);
     assert.equal(pairing.endpoint, 'http://' + loopback + ':' + port);
     assert.equal(pairing.tokenFile, path.join(stateRoot, 'pair-token'));
+
+    const wsGetRes = await fetch(webOrigin + '/api/st-connect-agent/workspace', {
+      headers: { cookie: cookieHeader }
+    });
+    assert.equal(wsGetRes.status, 200);
+    const wsGet = await wsGetRes.json();
+    assert.equal(wsGet.ok, true);
+    assert.equal(wsGet.status, 'ready');
+    const secondWs = await mkdtemp(path.join(jobsParent, 'stca-ws2-'));
+    t.after(() => rm(secondWs, { recursive: true, force: true, maxRetries: 5 }));
+    const wsPostRes = await fetch(webOrigin + '/api/st-connect-agent/workspace', {
+      method: 'POST',
+      headers: { cookie: cookieHeader, 'content-type': 'application/json' },
+      body: JSON.stringify({ path: secondWs })
+    });
+    assert.equal(wsPostRes.status, 200);
+    const wsPost = await wsPostRes.json();
+    assert.equal(wsPost.ok, true);
+    assert.equal(wsPost.current.registeredInDsh, true);
+    const realSecondWs = await realpath(secondWs);
+    assert.equal(wsPost.current.path, realSecondWs);
+    assert.ok(wsPost.workspaces.some(w => w.active && (w.path === realSecondWs ||
+      (process.platform === 'win32' && w.path?.toLowerCase() === realSecondWs.toLowerCase()))));
   });

@@ -1,7 +1,7 @@
 {
   "name": "dsh-st-connect-agent",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "In-process DeepSeek Harness bridge plugin for SillyTavern character card editing (stConnectAgent)",
   "repository": {
     "type": "git",

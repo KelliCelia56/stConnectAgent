@@ -1,9 +1,10 @@
 import path from 'node:path';
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { loadConfig, resolveConfigPath } from '../bridge/config.mjs';
 import { resolveJobStorage } from '../bridge/storage.mjs';
+import { createWorkspaceManager, resolveFuturePath, validateStatePath } from '../bridge/workspace.mjs';
 import { JobStore } from '../bridge/store.mjs';
 import { createEccRunner } from '../bridge/ecc.mjs';
 import { createChatRunner } from '../bridge/runner.mjs';
@@ -31,35 +32,6 @@ export function resolvePluginConfig(rawConfig = {}, env = process.env) {
       !Number.isSafeInteger(config.maxUploadBytes) || config.maxUploadBytes < 1)
     throw Error('Invalid numeric option');
   return config;
-}
-
-// Resolve the existing ancestor even when the caller has yet to create the directory.
-async function resolveFuturePath(file) {
-  try { return await realpath(file); }
-  catch (error) {
-    const parent = path.dirname(file);
-    if (error.code !== 'ENOENT' || parent === file) throw error;
-    try { await lstat(file); } catch (missing) {
-      if (missing.code === 'ENOENT')
-        return path.join(await resolveFuturePath(parent), path.basename(file));
-      throw missing;
-    }
-    throw error;
-  }
-}
-
-async function validateStatePath(state, jobs) {
-  const rel = path.relative(jobs, state);
-  if (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep))
-    fail(500, 'unsafe-state-root');
-  for (let dir = state; ; dir = path.dirname(dir)) {
-    if (path.basename(dir).toLowerCase() === '.git') fail(500, 'state-inside-git');
-    try {
-      await lstat(path.join(dir, '.git'));
-      fail(500, 'state-inside-git');
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (dir === path.dirname(dir)) break;
-  }
 }
 
 const pendingTokens = new Map();
@@ -97,7 +69,20 @@ const sessionMethods = new Map([
   ['state', true], ['cancel', false], ['selectModel', false]
 ]);
 
+function optionalService(ctx, name) {
+  return typeof ctx?.get === 'function' ? ctx.get(name) : ctx?.[name];
+}
+
+function workspaceEntry({ id, path, title }) {
+  return { workspaceId: String(id), path, title };
+}
+
 export function createInProcessDshAdapter(ctx, { version = null } = {}) {
+  function picker(kind) {
+    const cap = optionalService(ctx, 'directoryPicker')?.capability?.();
+    if (kind && cap?.kind !== kind) fail(400, 'directory-picker-unavailable');
+    return cap;
+  }
   function service(name, method) {
     const controller = ctx[name];
     if (typeof controller?.[method] !== 'function') fail(502, 'dsh-service-unavailable');
@@ -116,7 +101,7 @@ export function createInProcessDshAdapter(ctx, { version = null } = {}) {
     if (method === 'permissionPresets/set') return service('permissionPresets', 'setPreset').setPreset(request);
     if (method === 'models/catalog') {
       // Cordis direct property access requires a declared injection. The model service is optional.
-      const controller = typeof ctx.get === 'function' ? ctx.get('modelController') : ctx.modelController;
+      const controller = optionalService(ctx, 'modelController');
       if (!controller) return { default: null, routableProviders: [], groups: [] };
       if (typeof controller.catalog !== 'function') fail(502, 'dsh-service-unavailable');
       return controller.catalog();
@@ -127,6 +112,36 @@ export function createInProcessDshAdapter(ctx, { version = null } = {}) {
     mode: 'in-process', reconnectCount: 0,
     status: () => ({ mode: 'in-process', connected: true, ready: true, version, warning: undefined, reconnectCount: 0 }),
     rpc,
+    async listWorkspaces() {
+      const registry = optionalService(ctx, 'workspaceRegistry');
+      if (typeof registry?.list !== 'function') return [];
+      return (await registry.list()).map(w => ({ ...workspaceEntry(w),
+        sessionCount: Array.isArray(w.sessionIds) ? w.sessionIds.length : 0 }));
+    },
+    async ensureWorkspace(dirPath) {
+      const controller = optionalService(ctx, 'workspaceController');
+      if (typeof controller?.create === 'function') {
+        const { workspace, created } = await controller.create({ path: dirPath });
+        return { workspace: workspaceEntry({ ...workspace, id: workspace.workspaceId }), created: Boolean(created) };
+      }
+      const registry = optionalService(ctx, 'workspaceRegistry');
+      if (typeof registry?.create !== 'function') return null;
+      const existing = await registry.resolveByPath?.(dirPath);
+      if (existing) return { workspace: workspaceEntry(existing), created: false };
+      return { workspace: workspaceEntry(await registry.create(dirPath)), created: true };
+    },
+    directoryCapability() {
+      const kind = picker()?.kind;
+      return kind === 'native' || kind === 'browse' ? kind : 'none';
+    },
+    async pickDirectory(signal) { return picker('native').pick(signal); },
+    async listDirectory(dirPath, signal) { return picker('browse').list(dirPath || undefined, signal); },
+    async createDirectory(parentPath, name) {
+      const cap = picker('browse');
+      if (typeof name !== 'string' || !name.trim() || ['.', '..'].includes(name.trim()) || /[\\/\x00]/.test(name))
+        fail(400, 'invalid-directory-name');
+      return cap.createDirectory(parentPath, name);
+    },
     listModels: async () => ({ ...await rpc('models/catalog'), sharedInstanceWarning: true }),
     stop: async () => {}
   };
@@ -150,8 +165,10 @@ export async function startPluginBridge(ctx, rawConfig, { env = process.env, ecc
   ecc ??= createEccRunner({ env });
   try { await ecc.probeEcc(); } catch { logger.warn?.('[st-connect-agent] ECC unavailable at startup'); }
   const dsh = createInProcessDshAdapter(ctx);
-  const runner = createChatRunner({ config, store, dshManager: dsh, refreshJobDiff: id => server.refreshJobDiff(id) });
-  const server = createBridgeServer({ config, store, ecc, dsh, runner, stageWorkspaceFn: stageJobWorkspace,
+  const workspace = createWorkspaceManager({ config, store, dsh, env });
+  await workspace.init();
+  const runner = createChatRunner({ config, store, workspace, dshManager: dsh, refreshJobDiff: id => server.refreshJobDiff(id) });
+  const server = createBridgeServer({ config, store, ecc, dsh, runner, workspace, stageWorkspaceFn: stageJobWorkspace,
     ...(launchExplorerFn && { launchExplorerFn }) });
   // Independently installed DSH profiles can share a loopback network. Only
   // try neighbouring ports when the user did not explicitly pin one.
@@ -174,5 +191,9 @@ export async function startPluginBridge(ctx, rawConfig, { env = process.env, ecc
     });
   }
   const storage = config.storageMode && { mode: config.storageMode, jobsRoot: config.jobsRoot };
-  return { server, port, endpoint, pairToken: token, tokenFile, tokenSource, storage, close };
+  const getStorage = () => {
+    const a = workspace.getActive();
+    return { mode: a.storageMode || 'configured', jobsRoot: a.jobsRoot };
+  };
+  return { server, port, endpoint, pairToken: token, tokenFile, tokenSource, storage, getStorage, workspace, dsh, close };
 }

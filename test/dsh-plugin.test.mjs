@@ -196,6 +196,51 @@ test('in-process dispatch preserves controller receivers, signals and preset cal
   assert.deepEqual((await createInProcessDshAdapter({}).listModels()).groups, []);
 });
 
+test('in-process adapter wraps workspaceRegistry, workspaceController, and directoryPicker', async () => {
+  const created = [];
+  const existing = { id: 'ws-1', path: '/tmp/existing', title: 'Existing', sessionIds: ['s1', 's2'] };
+  const registry = {
+    list: () => [existing],
+    resolveByPath: async p => p === existing.path ? existing : undefined,
+    create: async p => {
+      const ws = { id: 'ws-new', path: p, title: path.basename(p), sessionIds: [] };
+      created.push(ws);
+      return ws;
+    }
+  };
+  const browseAdapter = createInProcessDshAdapter({
+    workspaceRegistry: registry,
+    directoryPicker: { capability: () => ({
+      kind: 'browse',
+      list: async p => ({ path: p || '/tmp', home: '/tmp', crumbs: [], entries: [], truncated: false }),
+      createDirectory: async (p, name) => path.posix.join(p, name)
+    }) }
+  });
+  assert.deepEqual(await browseAdapter.listWorkspaces(), [{ workspaceId: 'ws-1', path: existing.path, title: 'Existing', sessionCount: 2 }]);
+  assert.deepEqual(await browseAdapter.ensureWorkspace(existing.path), {
+    workspace: { workspaceId: 'ws-1', path: existing.path, title: 'Existing' }, created: false
+  });
+  assert.equal(created.length, 0);
+  assert.deepEqual(await browseAdapter.ensureWorkspace('/tmp/newdir'), {
+    workspace: { workspaceId: 'ws-new', path: '/tmp/newdir', title: 'newdir' }, created: true
+  });
+  assert.equal(browseAdapter.directoryCapability(), 'browse');
+  assert.equal((await browseAdapter.listDirectory('/tmp')).path, '/tmp');
+  assert.equal(await browseAdapter.createDirectory('/tmp', 'cards'), '/tmp/cards');
+  await assert.rejects(() => browseAdapter.createDirectory('/tmp', '../bad'), { status: 400 });
+
+  const nativeAdapter = createInProcessDshAdapter({
+    workspaceController: {
+      create: async ({ path: p }) => ({ workspace: { workspaceId: 'ws-ctrl', path: p, title: 'Ctrl' }, created: true })
+    },
+    directoryPicker: { capability: () => ({ kind: 'native', pick: async () => '/picked' }) }
+  });
+  assert.equal((await nativeAdapter.ensureWorkspace('/ctrl')).workspace.workspaceId, 'ws-ctrl');
+  assert.equal(nativeAdapter.directoryCapability(), 'native');
+  assert.equal(await nativeAdapter.pickDirectory(), '/picked');
+  assert.equal(createInProcessDshAdapter({}).directoryCapability(), 'none');
+});
+
 test('plugin bridge serves authenticated HTTP and shuts down idempotently', async t => {
   const config = await tempConfig(t);
   const logs = [];
@@ -249,9 +294,9 @@ test('Cordis effect registers a disposer synchronously', async () => {
   assert.equal(failed, false);
 });
 
-test('apply registers owner-only /api/st-connect-agent/pairing route when connection is injected', async () => {
-  let registeredRoute = null;
-  let routeDisposed = false;
+test('apply registers owner-only pairing, workspace, and directory routes when connection is injected', async () => {
+  const registeredRoutes = new Map();
+  const disposedRoutes = [];
   const cleanups = [];
   const ctx = {
     logger: { error() {}, info() {}, warn() {} },
@@ -269,8 +314,8 @@ test('apply registers owner-only /api/st-connect-agent/pairing route when connec
         connection: {
           fetch: {
             register(route) {
-              registeredRoute = route;
-              return () => { routeDisposed = true; };
+              registeredRoutes.set(route.path, route);
+              return () => { disposedRoutes.push(route.path); };
             }
           }
         }
@@ -278,24 +323,38 @@ test('apply registers owner-only /api/st-connect-agent/pairing route when connec
     }
   };
   apply(ctx, { enabled: false });
-  assert.ok(registeredRoute);
-  assert.equal(registeredRoute.path, '/api/st-connect-agent/pairing');
-  assert.deepEqual(registeredRoute.methods, ['GET']);
-  assert.equal(registeredRoute.requestBody, 'buffered');
+  assert.deepEqual([...registeredRoutes.keys()].sort(), [
+    '/api/st-connect-agent/directory',
+    '/api/st-connect-agent/pairing',
+    '/api/st-connect-agent/workspace'
+  ]);
+  const pairingRoute = registeredRoutes.get('/api/st-connect-agent/pairing');
+  assert.deepEqual(pairingRoute.methods, ['GET']);
+  assert.equal(pairingRoute.requestBody, 'buffered');
+  assert.deepEqual(registeredRoutes.get('/api/st-connect-agent/workspace').methods, ['GET', 'POST']);
+  assert.deepEqual(registeredRoutes.get('/api/st-connect-agent/directory').methods, ['POST']);
   await Promise.resolve();
-  const res = await registeredRoute.fetch(new Request('http://127.0.0.1/api/st-connect-agent/pairing'));
+  const res = await pairingRoute.fetch(new Request('http://127.0.0.1/api/st-connect-agent/pairing'));
   assert.equal(res.status, 200);
   assert.ok(res.headers.get('cache-control')?.includes('no-store'));
   assert.deepEqual(await res.json(), {
     ok: true, status: 'disabled', endpoint: null, pairToken: null, tokenSource: null, tokenFile: null, error: null
   });
+  const wsRes = await registeredRoutes.get('/api/st-connect-agent/workspace').fetch(
+    new Request('http://127.0.0.1/api/st-connect-agent/workspace'));
+  assert.equal(wsRes.status, 200);
+  assert.equal((await wsRes.json()).status, 'disabled');
+  const dirRes = await registeredRoutes.get('/api/st-connect-agent/directory').fetch(
+    new Request('http://127.0.0.1/api/st-connect-agent/directory', { method: 'POST', body: '{}' }));
+  assert.equal(dirRes.status, 503);
   for (const cleanup of cleanups) await cleanup();
-  assert.equal(routeDisposed, true);
+  assert.deepEqual(disposedRoutes.sort(), [...registeredRoutes.keys()].sort());
 });
 
-test('dsh-plugin/client.js registers main and sidebar.panellist slots', async () => {
+test('dsh-plugin/client.js registers main and sidebar.panellist slots without legacy copy card', async () => {
   const clientPath = fileURLToPath(new URL('../dsh-plugin/client.js', import.meta.url));
   const code = await readFile(clientPath, 'utf8');
+  assert.ok(!code.includes('分开复制'), 'Legacy separate-copy card should be removed');
   let registered = null;
   const sandbox = {
     window: { __ModuleLoader__: { load(entry) { registered = entry; } } },
@@ -307,10 +366,22 @@ test('dsh-plugin/client.js registers main and sidebar.panellist slots', async ()
   vm.runInNewContext(code, sandbox, { filename: clientPath });
   assert.equal(registered?.id, 'dsh-st-connect-agent');
   const data = { status: 'ready', endpoint: 'http://127.0.0.1:17382', pairToken: 'synthetic-only' };
+  const wsData = {
+    ok: true,
+    status: 'ready',
+    pickerKind: 'native',
+    isDefault: true,
+    current: { path: '/cards', displayPath: '/cards', registeredInDsh: true, workspaceTitle: 'cards', storageMode: 'configured' },
+    workspaces: [{ workspaceId: 'ws-1', path: '/cards', title: 'cards', active: true }]
+  };
+  const initialStates = new Map([[0, data], [5, wsData], [6, '/cards']]);
   let calls = 0, copied;
   const fakeReact = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-    useState: init => [calls++ === 0 ? data : init, () => {}],
+    useState: init => {
+      const idx = calls++;
+      return [initialStates.has(idx) ? initialStates.get(idx) : init, () => {}];
+    },
     useEffect: () => {},
     useCallback: fn => fn,
     useRef: init => ({ current: init })
@@ -355,11 +426,15 @@ test('dsh-plugin/client.js registers main and sidebar.panellist slots', async ()
     yield node;
     for (const child of node.children) yield* nodes(child);
   };
-  const copy = [...nodes(tree)].find(n => n.type === 'button' && n.children.includes('复制配对信息'));
+  const all = [...nodes(tree)];
+  const copy = all.find(n => n.type === 'button' && n.children.includes('复制配对信息'));
   assert.ok(copy && !copy.props.disabled);
   copy.props.onClick();
   const { parsePairing } = await import('../extension/lib/api.js');
   assert.deepEqual(parsePairing({ pairToken: copied }), { bridgeUrl: data.endpoint, pairToken: data.pairToken });
+  assert.ok(all.some(n => n.props['data-testid'] === 'stca-workspace-path' && n.children.includes('/cards')));
+  assert.ok(all.some(n => n.type === 'button' && n.children.includes('选择文件夹…')));
+  assert.ok(all.some(n => n.type === 'button' && n.children.includes('恢复默认')));
   for (const cleanup of cleanups) cleanup();
   assert.equal(disposedCount, 2);
 });
