@@ -1,5 +1,5 @@
 import { startPluginBridge } from './adapter.mjs';
-import { redactSecrets } from '../bridge/security.mjs';
+import { DEFAULT_ORIGINS, redactSecrets } from '../bridge/security.mjs';
 
 export const name = 'st-connect-agent';
 export const inject = ['sessionController', 'permissionPresets'];
@@ -13,7 +13,7 @@ try {
   Config = Schema.object({
     enabled: Schema.boolean().default(true),
     port: Schema.number(),
-    origins: Schema.array(Schema.string()).default(['http://127.0.0.1:8000', 'http://localhost:8000']),
+    origins: Schema.array(Schema.string()).default([...DEFAULT_ORIGINS]),
     jobsRoot: str(),
     androidStorageRoot: str(),
     androidFileManager: str(),

@@ -109,8 +109,8 @@ export function collectChatMessages(context, helper, { mode = 'recent', count = 
     source = helper.getChatMessages(range, { hide_state: 'unhidden', include_swipes: false }) || [];
   } else {
     source = rawChat
-      .map((item, idx) => ({ ...item, message_id: idx }))
-      .filter(item => !item?.is_system);
+      .map((item, idx) => (item && typeof item === 'object' ? { ...item, message_id: idx } : null))
+      .filter(item => item && !item.is_system && item.role !== 'tool');
   }
   const projected = source.map((item, idx) => projectChatMessage(item, idx));
   const totalVisible = projected.length;

@@ -1,6 +1,13 @@
 import { timingSafeEqual } from 'node:crypto';
 
 export const loopback = [127, 0, 0, 1].join('.');
+export const DEFAULT_ORIGINS = Object.freeze([
+  'http://' + loopback + ':8000',
+  'http://localhost:8000',
+  'http://tauri.localhost',
+  'https://tauri.localhost',
+  'tauri://localhost',
+]);
 export function fail(status, message) {
   throw Object.assign(new Error(message), { status, publicError: message });
 }
@@ -10,6 +17,7 @@ export function parseAllowedOrigins(raw) {
   if (!items.length) throw Error('Missing origins');
   return new Set(items.map(item => {
     const origin = item.trim();
+    if (origin === 'tauri://localhost') return origin;
     const url = new URL(origin);
     if (!['http:', 'https:'].includes(url.protocol) || url.origin !== origin) throw Error('Invalid origin');
     return origin;
@@ -27,8 +35,19 @@ export function createBearerChecker(token) {
 
 export function checkLoopbackRequest(req, port, allowedOrigins) {
   const { host, origin } = req.headers;
-  if (host !== loopback + ':' + port || !origin || !allowedOrigins.has(origin)) fail(403, 'origin');
-  return origin;
+  if (host !== loopback + ':' + port) fail(403, 'origin');
+  if (origin !== undefined) {
+    if (!origin || !allowedOrigins.has(origin)) fail(403, 'origin');
+    return origin;
+  }
+  const proxyOrigin = req.headers['x-stca-origin'];
+  const browserHeader = req.headers['sec-fetch-site'] || req.headers['sec-fetch-mode'] ||
+    req.headers['sec-fetch-dest'] || req.headers.referer;
+  if (req.method !== 'OPTIONS' && req.headers.authorization &&
+      typeof proxyOrigin === 'string' && allowedOrigins.has(proxyOrigin) && !browserHeader) {
+    return null;
+  }
+  fail(403, 'origin');
 }
 
 export function applySecurityHeaders(res, origin) {

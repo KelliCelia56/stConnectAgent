@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { loadConfig, resolveConfigPath } from '../bridge/config.mjs';
@@ -135,7 +135,33 @@ export function createInProcessDshAdapter(ctx, { version = null } = {}) {
       return kind === 'native' || kind === 'browse' ? kind : 'none';
     },
     async pickDirectory(signal) { return picker('native').pick(signal); },
-    async listDirectory(dirPath, signal) { return picker('browse').list(dirPath || undefined, signal); },
+    async listDirectory(dirPath, signal) {
+      const cap = picker('browse');
+      try {
+        return await cap.list(dirPath || undefined, signal);
+      } catch (error) {
+        if (signal?.aborted || !dirPath || !['ENOENT', 'ENOTDIR', 'directory-unreadable'].includes(error?.code)) {
+          throw error;
+        }
+        try {
+          if ((await stat(dirPath)).isDirectory()) throw error;
+        } catch (statError) {
+          if (statError === error) throw error;
+        }
+        let current = path.dirname(path.resolve(dirPath));
+        for (;;) {
+          try {
+            if ((await stat(current)).isDirectory()) return await cap.list(current, signal);
+          } catch (statError) {
+            if (signal?.aborted) throw signal.reason ?? statError;
+            if (!['ENOENT', 'ENOTDIR'].includes(statError?.code)) throw error;
+          }
+          const parent = path.dirname(current);
+          if (parent === current) return await cap.list(undefined, signal);
+          current = parent;
+        }
+      }
+    },
     async createDirectory(parentPath, name) {
       const cap = picker('browse');
       if (typeof name !== 'string' || !name.trim() || ['.', '..'].includes(name.trim()) || /[\\/\x00]/.test(name))

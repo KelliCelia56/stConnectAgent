@@ -4,7 +4,7 @@ import path from 'node:path';
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { checkJobId, launchExplorer } from '../probes/explorer/repository.mjs';
-import { applySecurityHeaders, checkLoopbackRequest, createBearerChecker, fail, parseAllowedOrigins,
+import { applySecurityHeaders, checkLoopbackRequest, createBearerChecker, fail, loopback, parseAllowedOrigins,
   projectMessages, readJsonBody } from './security.mjs';
 import { displayPathsForRepo, listRepoTree, readRepoFile, removeJobRepository, resolveVerifiedRepo,
   scanRepoTree } from './repository.mjs';
@@ -154,13 +154,13 @@ export function createBridgeServer({ config, store, ecc, dsh = null, runner = nu
     if (!authorized(req.headers.authorization)) fail(401, 'unauthorized');
     await initialized;
     const scope = req.headers['x-stca-user-scope'];
-    const { pathname, searchParams: query } = new URL(req.url, origin);
+    const { pathname, searchParams: query } = new URL(req.url, 'http://' + loopback);
     const route = method + ' ' + pathname;
     if (route === 'GET /v1/health') {
       const status = typeof dsh?.status === 'function' ? await dsh.status() : dsh?.status;
       let eccVersion = null;
       try { eccVersion = await ecc.probeEcc(); } catch {}
-      return { ok: true, version: '0.1.5', eccVersion, jobsRoot: workspaceMgr.getJobsRoot(),
+      return { ok: true, version: '0.1.6', eccVersion, jobsRoot: workspaceMgr.getJobsRoot(),
         workspace: (await workspaceMgr.getState()).current,
         dsh: { configured: !!dsh, mode: status?.mode, connected: !!status?.connected,
           ready: !!status?.ready, version: status?.version ?? null, warning: status?.warning,

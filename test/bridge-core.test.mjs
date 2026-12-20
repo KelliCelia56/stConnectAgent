@@ -50,13 +50,84 @@ test('PNG preserves cover text and complete payload, checks chunk CRC and bounda
 test('exact origins, cross-site loopback, host, projected messages and CLI precedence', () => {
   const config = loadConfig({ env: { STCA_PORT: '42' }, argv: ['--port','43'] });
   assert.equal(config.port, 43);
-  assert.equal(config.origins.size, 2);
+  assert.equal(config.origins.size, 5);
+  for (const allowed of ['http://127.0.0.1:8000', 'http://localhost:8000',
+    'http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost']) {
+    assert.ok(config.origins.has(allowed), 'Missing default origin ' + allowed);
+  }
   assert.throws(() => parseAllowedOrigins(origin + '/path'));
+  for (const badTauri of ['tauri://evil.example', 'tauri://localhost/path', 'tauri://localhost:80']) {
+    assert.throws(() => parseAllowedOrigins(badTauri));
+  }
+  assert.deepEqual([...parseAllowedOrigins('tauri://localhost,http://tauri.localhost')],
+    ['tauri://localhost', 'http://tauri.localhost']);
   const headers = { host: loopback + ':43', origin, 'sec-fetch-site': 'cross-site' };
   assert.equal(checkLoopbackRequest({ headers }, 43, config.origins), origin);
+  assert.equal(checkLoopbackRequest({ headers: { ...headers, origin: 'http://tauri.localhost' } }, 43, config.origins),
+    'http://tauri.localhost');
+  assert.equal(checkLoopbackRequest({ headers: { ...headers, origin: 'tauri://localhost' } }, 43, config.origins),
+    'tauri://localhost');
   assert.throws(() => checkLoopbackRequest({ headers }, 44, config.origins));
   assert.throws(() => checkLoopbackRequest({ headers: { ...headers, origin: origin + '1' } }, 43, config.origins));
+  // Native host proxy (originless) requests require auth + trusted X-STCA-Origin and no browser fetch headers.
+  const proxyReq = { method: 'GET', headers: { host: loopback + ':43', authorization: 'Bearer tok',
+    'x-stca-origin': 'http://tauri.localhost' } };
+  assert.equal(checkLoopbackRequest(proxyReq, 43, config.origins), null);
+  assert.throws(() => checkLoopbackRequest({ ...proxyReq, method: 'OPTIONS' }, 43, config.origins));
+  assert.throws(() => checkLoopbackRequest({ ...proxyReq, headers: { host: loopback + ':43',
+    'x-stca-origin': 'http://tauri.localhost' } }, 43, config.origins));
+  assert.throws(() => checkLoopbackRequest({ ...proxyReq, headers: { ...proxyReq.headers,
+    'x-stca-origin': 'https://evil.example' } }, 43, config.origins));
+  assert.throws(() => checkLoopbackRequest({ ...proxyReq, headers: { ...proxyReq.headers,
+    'sec-fetch-mode': 'cors' } }, 43, config.origins));
+  assert.throws(() => checkLoopbackRequest({ ...proxyReq, headers: { ...proxyReq.headers,
+    referer: 'http://tauri.localhost/' } }, 43, config.origins));
   assert.deepEqual(projectMessages([message]), [projected]);
+});
+
+test('HTTP accepts TauriTavern origins and hardened originless native proxy requests', async t => {
+  const root = await temp(t);
+  const config = loadConfig({ argv: [], env: { STCA_JOBS_ROOT: path.join(root, 'jobs'),
+    STCA_STATE_ROOT: path.join(root, 'state'), STCA_PAIR_TOKEN: randomBytes(32).toString('hex') } });
+  const server = createBridgeServer({ config, store: new JobStore(config.stateRoot),
+    ecc: { probeEcc: async () => null } });
+  server.listen(0, loopback);
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = 'http://' + loopback + ':' + server.address().port + '/v1/health';
+  for (const tauriOrigin of ['http://tauri.localhost', 'tauri://localhost']) {
+    const preflight = await fetch(base, { method: 'OPTIONS', headers: { origin: tauriOrigin } });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), tauriOrigin);
+    await preflight.body?.cancel();
+    const ok = await fetch(base, { headers: { origin: tauriOrigin, authorization: 'Bearer ' + config.pairToken } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('access-control-allow-origin'), tauriOrigin);
+    assert.equal((await ok.json()).version, '0.1.6');
+  }
+  // Use node:http because undici forbids manual Origin omission edge-cases cleanly.
+  const httpMod = await import('node:http');
+  const rawReq = (method, headers) => new Promise((resolve, reject) => {
+    const req = httpMod.default.request(base, { method, headers }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', c => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const proxied = await rawReq('GET', { authorization: 'Bearer ' + config.pairToken, 'x-stca-origin': 'http://tauri.localhost' });
+  assert.equal(proxied.status, 200);
+  assert.equal(proxied.headers['access-control-allow-origin'], undefined);
+  assert.equal((await rawReq('GET', { authorization: 'Bearer bad', 'x-stca-origin': 'http://tauri.localhost' })).status, 401);
+  assert.equal((await rawReq('GET', { authorization: 'Bearer ' + config.pairToken })).status, 403);
+  assert.equal((await rawReq('GET', { authorization: 'Bearer ' + config.pairToken, 'x-stca-origin': 'https://evil.example' })).status, 403);
+  assert.equal((await rawReq('GET', { authorization: 'Bearer ' + config.pairToken, 'x-stca-origin': 'http://tauri.localhost',
+    'sec-fetch-mode': 'cors' })).status, 403);
+  assert.equal((await rawReq('GET', { authorization: 'Bearer ' + config.pairToken, 'x-stca-origin': 'http://tauri.localhost',
+    referer: 'http://tauri.localhost/' })).status, 403);
+  assert.equal((await rawReq('OPTIONS', { authorization: 'Bearer ' + config.pairToken, 'x-stca-origin': 'http://tauri.localhost' })).status, 403);
 });
 
 test('private store persists metadata, binary, concurrent events and audit', async t => {

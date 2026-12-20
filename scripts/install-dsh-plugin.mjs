@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { discoverDshRuntime } from '../bridge/dsh.mjs';
+import { DEFAULT_ORIGINS, parseAllowedOrigins } from '../bridge/security.mjs';
 
 const { values } = parseArgs({ options: {
   'home-patch': { type: 'boolean' }, patch: { type: 'boolean' }, 'dsh-home': { type: 'string' },
@@ -36,11 +37,7 @@ if (homePatch) {
   if (!values.uninstall) {
     const port = Number(values.port ?? 17381);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid --port');
-    const origins = (values.origins ?? 'http://127.0.0.1:8000,http://localhost:8000').split(',').map(s => s.trim());
-    if (origins.some(origin => {
-      try { const url = new URL(origin); return !['http:', 'https:'].includes(url.protocol) || url.origin !== origin; }
-      catch { return true; }
-    })) throw Error('Invalid --origins');
+    const origins = [...parseAllowedOrigins(values.origins ?? DEFAULT_ORIGINS)];
     const entry = path.join(repoDir, 'dsh-plugin', 'index.mjs').split(path.sep).join('/');
     block = [begin, '- insert:', '    - id: st-connect-agent', '      name: ' + JSON.stringify(entry),
       '      inject:', '        - sessionController', '        - permissionPresets', '      config:',

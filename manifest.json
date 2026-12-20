@@ -9,7 +9,7 @@
   ],
   "js": "extension/index.js",
   "css": "extension/style.css",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "auto_update": false,
   "minimum_client_version": "1.13.0",
   "hooks": {

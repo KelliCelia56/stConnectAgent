@@ -27,6 +27,9 @@ test('Cordis values override bridge environment, with blank strings treated as u
   assert.equal(config.maxUploadBytes, 100);
   assert.deepEqual([...resolvePluginConfig({ origins: ['http://localhost:9000'] }, {}).origins], [...config.origins]);
   assert.equal(resolvePluginConfig({}, {}).enabled, true);
+  assert.ok(resolvePluginConfig({}, {}).origins.has('http://tauri.localhost'));
+  assert.ok(resolvePluginConfig({}, {}).origins.has('https://tauri.localhost'));
+  assert.ok(resolvePluginConfig({}, {}).origins.has('tauri://localhost'));
   assert.throws(() => resolvePluginConfig({ port: -1 }, {}), /numeric/);
 });
 
@@ -239,6 +242,42 @@ test('in-process adapter wraps workspaceRegistry, workspaceController, and direc
   assert.equal(nativeAdapter.directoryCapability(), 'native');
   assert.equal(await nativeAdapter.pickDirectory(), '/picked');
   assert.equal(createInProcessDshAdapter({}).directoryCapability(), 'none');
+
+  // Missing default jobsRoot falls back to the nearest existing directory ancestor on browse picker.
+  const baseDir = await mkdtemp(path.join(tmpdir(), 'stca-browse-'));
+  try {
+    const missingChild = path.join(baseDir, 'does-not-exist', 'nested');
+    const seenPaths = [];
+    const fallbackAdapter = createInProcessDshAdapter({
+      directoryPicker: { capability: () => ({
+        kind: 'browse',
+        list: async p => {
+          seenPaths.push(p);
+          if (p === missingChild) throw Object.assign(Error('missing'), { code: 'directory-unreadable' });
+          return { path: p, home: baseDir, crumbs: [], entries: [], truncated: false };
+        },
+        createDirectory: async (p, name) => path.join(p, name)
+      }) }
+    });
+    const res = await fallbackAdapter.listDirectory(missingChild);
+    assert.equal(res.path, baseDir);
+    assert.deepEqual(seenPaths, [missingChild, baseDir]);
+
+    // Existing directory errors (e.g. EACCES) and aborts must propagate without falling back.
+    const ac = new AbortController();
+    ac.abort(new Error('cancelled'));
+    const abortAdapter = createInProcessDshAdapter({
+      directoryPicker: { capability: () => ({
+        kind: 'browse',
+        list: async () => { throw Object.assign(Error('aborted'), { code: 'directory-unreadable' }); },
+        createDirectory: async (p, name) => path.join(p, name)
+      }) }
+    });
+    await assert.rejects(() => abortAdapter.listDirectory(missingChild, ac.signal));
+    await assert.rejects(() => abortAdapter.listDirectory(baseDir), { code: 'directory-unreadable' });
+  } finally {
+    await rm(baseDir, { recursive: true, force: true });
+  }
 });
 
 test('plugin bridge serves authenticated HTTP and shuts down idempotently', async t => {
@@ -437,4 +476,51 @@ test('dsh-plugin/client.js registers main and sidebar.panellist slots without le
   assert.ok(all.some(n => n.type === 'button' && n.children.includes('恢复默认')));
   for (const cleanup of cleanups) cleanup();
   assert.equal(disposedCount, 2);
+});
+
+test('dsh-plugin/client.js uses Electron preload __DSH_DIRECTORY_PICKER__ when available', async () => {
+  const clientPath = fileURLToPath(new URL('../dsh-plugin/client.js', import.meta.url));
+  const code = await readFile(clientPath, 'utf8');
+  let registered = null, pickedCalls = 0, savedBody = null;
+  const sandbox = {
+    window: { __ModuleLoader__: { load(entry) { registered = entry; } } },
+    __DSH_DIRECTORY_PICKER__: { async pick() { pickedCalls++; return 'D:/PickedCards'; } },
+    fetch: async (url, init) => {
+      if (url === '/api/st-connect-agent/workspace' && init?.method === 'POST') {
+        savedBody = JSON.parse(init.body);
+        return { ok: true, status: 200, json: async () => ({ ok: true, current: { path: 'D:/PickedCards', storageMode: 'configured' }, workspaces: [] }) };
+      }
+      throw new Error('Unexpected fetch ' + url);
+    },
+    navigator: { language: 'zh-CN' },
+    AbortController, setTimeout, clearTimeout
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(code, sandbox, { filename: clientPath });
+  const data = { status: 'ready', endpoint: 'http://127.0.0.1:17381', pairToken: 'synthetic-only' };
+  const wsData = { ok: true, status: 'ready', pickerKind: 'none', isDefault: true,
+    current: { path: '/cards', displayPath: '/cards', registeredInDsh: false }, workspaces: [] };
+  const initialStates = new Map([[0, data], [5, wsData], [6, '/cards']]);
+  let calls = 0;
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: init => { const idx = calls++; return [initialStates.has(idx) ? initialStates.get(idx) : init, () => {}]; },
+    useEffect: () => {}, useCallback: fn => fn, useRef: init => ({ current: init })
+  };
+  const mod = registered.factory(() => fakeReact);
+  const entries = [];
+  mod.apply({
+    get: () => ({ language: 'zh-CN' }),
+    effect: fn => fn(),
+    slots: { inject: (_s, fn) => fn(), register: (opts, comp) => { entries.push({ opts, comp }); return () => {}; } }
+  });
+  const panel = entries.find(e => e.opts.name === 'main').comp({});
+  const tree = panel.type(panel.props);
+  const all = [...(function* walk(n) { if (!n?.children) return; yield n; for (const c of n.children) yield* walk(c); })(tree)];
+  const pickBtn = all.find(n => n.type === 'button' && n.children.includes('选择文件夹…'));
+  assert.ok(pickBtn && !pickBtn.props.disabled, 'Native picker button should appear when preload picker exists');
+  pickBtn.props.onClick();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(pickedCalls, 1);
+  assert.deepEqual(savedBody, { path: 'D:/PickedCards' });
 });

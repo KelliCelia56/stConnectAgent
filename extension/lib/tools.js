@@ -1,6 +1,6 @@
 import { button, el } from './dom.js';
 import { isRunning } from './session.js';
-import { parsePairing } from './api.js';
+import { isTauriTavern, parsePairing } from './api.js';
 
 const fieldNames = {
   description: '角色描述', personality: '性格', scenario: '场景', first_mes: '开场白',
@@ -48,10 +48,11 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
     const describe = () => {
       destination.textContent = urlInput.value.trim() || '尚未填写地址';
     };
+    const inTauri = isTauriTavern();
     const urlInput = el('input', {
       class: 'stca-input',
       type: 'text',
-      placeholder: 'http://127.0.0.1:17381 或 /api/plugins/st-connect-agent',
+      placeholder: inTauri ? 'http://127.0.0.1:17381' : 'http://127.0.0.1:17381 或 /api/plugins/st-connect-agent',
       value: config.bridgeUrl || '', 'aria-label': '桥接地址', onInput: describe,
     });
     describe();
@@ -95,7 +96,7 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
       text: '本机直连 (17381)',
       onClick: () => useAddress('http://127.0.0.1:17381'),
     });
-    const proxyBtn = el('button', {
+    const proxyBtn = inTauri ? null : el('button', {
       class: 'stca-btn stca-btn-xs',
       type: 'button',
       text: 'ST 服务端插件 / SSH',
@@ -133,7 +134,9 @@ export function createTools({ handlers, state, rerender, close, runBusy, setNoti
           el('summary', {}, ['桥接地址 · ', destination]),
           el('div', { class: 'stca-field-row' }, [urlInput]),
           el('div', { class: 'stca-row-actions' }, [directBtn, proxyBtn]),
-          el('p', { class: 'stca-muted', text: '使用 ST 服务端插件或独立桥接时，可展开手动填写桥接地址与凭据；服务端插件已配置凭据时可留空。' }),
+          el('p', { class: 'stca-muted', text: inTauri
+            ? 'TauriTavern 仅支持本机直连（不支持 ST 服务端插件）；若修改了端口可展开填写。Android / iOS 首次连接若弹出端点授权提示，请点击「信任并连接」。'
+            : '使用 ST 服务端插件或独立桥接时，可展开手动填写桥接地址与凭据；服务端插件已配置凭据时可留空。' }),
         ]),
         el('div', { class: 'stca-row-actions' }, [
           connectBtn,

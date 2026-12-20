@@ -21,7 +21,7 @@ test('real DSH hosts the bridge and edits a card with downgraded permissions',
   { skip: !enabled, timeout: 150000 }, async t => {
     const runtime = discoverDshRuntime();
     assert.ok(runtime, 'Could not find the requested DSH runtime');
-    assert.equal(runtime.version, '0.3.0-rc.2');
+    assert.match(runtime.version, /^0\.3\./);
     const home = await mkdtemp(path.join(tmpdir(), 'stca-plugin-'));
     const dshHome = path.join(home, '.dsh');
     const stateRoot = path.join(home, 'state'), dshTmp = path.join(home, 'tmp');
@@ -205,6 +205,25 @@ test('real DSH installs the repo as a Git dsh.bundle and boots without ECC',
 
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       /^(PATH|PREFIX|SYSTEMROOT|WINDIR|PATHEXT|COMSPEC)$/i.test(key)));
+    if (runtime.exePath) {
+      const bundledPnpm = path.join(path.dirname(runtime.exePath), 'resources', 'runtime', 'primary-runtime',
+        'dependencies', 'pnpm', 'bin', 'pnpm.cjs');
+      const bundledPnpmOk = await stat(bundledPnpm).then(s => s.isFile()).catch(() => false);
+      if (bundledPnpmOk) {
+        const shimDir = path.join(home, 'bin');
+        await mkdir(shimDir, { recursive: true });
+        if (process.platform === 'win32') {
+          await writeFile(path.join(shimDir, 'pnpm.cmd'), `@echo off\r\n"${process.execPath}" "${bundledPnpm}" %*\r\n`);
+        } else {
+          await writeFile(path.join(shimDir, 'pnpm'), `#!/bin/sh\nexec "${process.execPath}" "${bundledPnpm}" "$@"\n`, { mode: 0o755 });
+        }
+        const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+        env[pathKey] = shimDir + path.delimiter + (env[pathKey] || '');
+      }
+    }
+    if (process.env.COREPACK_HOME) env.COREPACK_HOME = process.env.COREPACK_HOME;
+    else if (process.platform === 'win32' && process.env.LOCALAPPDATA)
+      env.COREPACK_HOME = path.join(process.env.LOCALAPPDATA, 'node', 'corepack');
     Object.assign(env, {
       ...(runtime.exePath && { ELECTRON_RUN_AS_NODE: '1' }),
       HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,

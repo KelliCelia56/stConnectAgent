@@ -252,6 +252,7 @@ window.__ModuleLoader__.load({
 
     function PairingPanel(props) {
       const zh = isZh(props.ctx);
+      const hasPreloadPicker = typeof globalThis.__DSH_DIRECTORY_PICKER__?.pick === 'function';
       const [data, setData] = useState(null);
       const [fetchError, setFetchError] = useState('');
       const [loading, setLoading] = useState(true);
@@ -373,6 +374,11 @@ window.__ModuleLoader__.load({
         setWsError('');
         setWsNotice('');
         try {
+          if (typeof globalThis.__DSH_DIRECTORY_PICKER__?.pick === 'function') {
+            const picked = await globalThis.__DSH_DIRECTORY_PICKER__.pick();
+            if (typeof picked === 'string' && picked) await saveWorkspace({ path: picked });
+            return;
+          }
           const res = await fetch('/api/st-connect-agent/directory', {
             method: 'POST',
             credentials: 'same-origin',
@@ -575,7 +581,7 @@ window.__ModuleLoader__.load({
               ))
             ) : null,
             h('div', { style: styles.row },
-              wsData?.pickerKind === 'native' ? h('button', {
+              (hasPreloadPicker || wsData?.pickerKind === 'native') ? h('button', {
                 type: 'button',
                 style: styles.btn,
                 disabled: wsBusy || status !== 'ready',

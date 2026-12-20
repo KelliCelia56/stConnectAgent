@@ -27,6 +27,7 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
   let observer = null;
   let unsubscribers = [];
   let panel = null;
+  let backHook = null;
   let connection = { status: 'idle' };
   let checkId = 0;
   let modelsCache = null;
@@ -322,8 +323,30 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
     });
   }
 
+  function installBackHook() {
+    if (backHook || typeof globalThis.__TAURITAVERN_HANDLE_BACK__ !== 'function') return;
+    const prev = globalThis.__TAURITAVERN_HANDLE_BACK__;
+    let active = true;
+    const wrapped = () => {
+      if (active && panel?.handleBack?.()) return true;
+      return prev();
+    };
+    backHook = { prev, wrapped, deactivate: () => { active = false; } };
+    globalThis.__TAURITAVERN_HANDLE_BACK__ = wrapped;
+  }
+
+  function removeBackHook() {
+    if (!backHook) return;
+    backHook.deactivate();
+    if (globalThis.__TAURITAVERN_HANDLE_BACK__ === backHook.wrapped) {
+      globalThis.__TAURITAVERN_HANDLE_BACK__ = backHook.prev;
+    }
+    backHook = null;
+  }
+
   function enable() {
     bindPanelActions();
+    installBackHook();
     watchWandMenu();
     subscribeEvents();
     syncChatRuleInjection(getDeps());
@@ -331,6 +354,7 @@ export function createExtensionController({ stGlobal = globalThis.SillyTavern, h
   }
 
   function disable() {
+    removeBackHook();
     observer?.disconnect();
     observer = null;
     for (const unsub of unsubscribers) {

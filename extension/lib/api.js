@@ -90,11 +90,23 @@ function buildQuery(params = {}) {
   return qs ? '?' + qs : '';
 }
 
-export function createBridgeApi({ getConfig, getHostHeaders, fetchImpl = globalThis.fetch }) {
+export function isTauriTavern(win = globalThis) {
+  return Boolean(win?.__TAURITAVERN__ || win?.__TAURI_RUNNING__);
+}
+
+function resolveClientOrigin(win = globalThis) {
+  const origin = win?.location?.origin;
+  return typeof origin === 'string' && origin && origin !== 'null' ? origin : 'http://tauri.localhost';
+}
+
+export function createBridgeApi({ getConfig, getHostHeaders, fetchImpl = globalThis.fetch, tauriHost }) {
+  const tauriProxyBases = new Set();
+
   async function request(method, pathname, { body, headers = {}, omitScope = false, timeoutMs = 45000 } = {}) {
     const { bridgeUrl, pairToken, userScope } = getConfig();
     const base = validateBridgeUrl(bridgeUrl);
     const proxyMode = Boolean(isPluginProxyUrl(base));
+    const inTauri = typeof tauriHost === 'boolean' ? tauriHost : isTauriTavern();
     const token = typeof pairToken === 'string' ? pairToken.trim() : '';
     if (!proxyMode && !token) {
       throw new BridgeApiError('请先填写桥接配对凭据', { status: 401, code: 'missing-token' });
@@ -102,40 +114,86 @@ export function createBridgeApi({ getConfig, getHostHeaders, fetchImpl = globalT
     if (/[^\x20-\x7e]/.test(token)) {
       throw new BridgeApiError('配对凭据包含无效字符，请从 DSH 重新复制凭据', { code: 'invalid-token' });
     }
-    const hostHeaders = proxyMode && typeof getHostHeaders === 'function' ? (getHostHeaders() || {}) : {};
+    const hostHeaders = typeof getHostHeaders === 'function' ? (getHostHeaders() || {}) : {};
     const reqHeaders = {
-      ...hostHeaders,
+      ...(proxyMode ? hostHeaders : {}),
       ...(token ? { Authorization: 'Bearer ' + token } : {}),
       ...(!omitScope && userScope ? { 'X-STCA-User-Scope': wireScope(userScope) } : {}),
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...headers,
     };
-    let response;
-    try {
+    const buildInit = (reqHdrs, sameOrigin) => {
       const init = {
         method,
-        headers: reqHeaders,
+        headers: reqHdrs,
         redirect: 'error',
-        ...(proxyMode ? { credentials: 'same-origin' } : {}),
+        ...(sameOrigin ? { credentials: 'same-origin' } : {}),
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       };
       if (typeof AbortSignal?.timeout === 'function' && timeoutMs > 0) {
         init.signal = AbortSignal.timeout(timeoutMs);
       }
-      response = await fetchImpl(base + pathname, init);
-    } catch {
-      throw new BridgeApiError(
-        '连接本机桥接服务失败（若在手机后台切出，系统可能冻结了本地服务，请恢复服务后重试）',
-        { status: 0, code: 'network-error', isNetwork: true }
-      );
+      return init;
+    };
+    const networkError = () => new BridgeApiError(
+      inTauri
+        ? '连接本机桥接服务失败（请确认 DSH 插件正在运行；若在 TauriTavern 移动端或被系统冻结，请恢复服务后重试）'
+        : '连接本机桥接服务失败（若在手机后台切出，系统可能冻结了本地服务，请恢复服务后重试）',
+      { status: 0, code: 'network-error', isNetwork: true }
+    );
+    const fetchViaTauriProxy = () => {
+      const proxyUrl = '/proxy/' + encodeURIComponent(base + pathname);
+      const proxyHeaders = {
+        ...hostHeaders,
+        ...reqHeaders,
+        'X-STCA-Origin': resolveClientOrigin(),
+      };
+      return fetchImpl(proxyUrl, buildInit(proxyHeaders, true));
+    };
+    let response;
+    let usedTauriProxy = false;
+    if (!proxyMode && inTauri && tauriProxyBases.has(base)) {
+      usedTauriProxy = true;
+      try { response = await fetchViaTauriProxy(); }
+      catch { throw networkError(); }
+    } else {
+      try {
+        response = await fetchImpl(base + pathname, buildInit(reqHeaders, proxyMode));
+      } catch (err) {
+        if (!proxyMode && inTauri && err?.name !== 'AbortError' && err?.name !== 'TimeoutError') {
+          usedTauriProxy = true;
+          try { response = await fetchViaTauriProxy(); }
+          catch { throw networkError(); }
+        } else {
+          throw networkError();
+        }
+      }
     }
+    let rawText = '';
     let payload = {};
-    try {
-      payload = await response.json();
-    } catch {
-      payload = {};
+    if (typeof response.text === 'function') {
+      try { rawText = await response.text(); } catch { rawText = ''; }
+      if (rawText) {
+        try { payload = JSON.parse(rawText); } catch { payload = {}; }
+      }
+    } else if (typeof response.json === 'function') {
+      try { payload = await response.json(); } catch { payload = {}; }
+    }
+    const isUnsupportedProxy = response.status === 404 && (
+      String(payload?.error || '').startsWith('Unsupported endpoint:') ||
+      rawText.startsWith('Unsupported endpoint:')
+    );
+    if (usedTauriProxy && !isUnsupportedProxy &&
+        (response.ok || (payload?.error && typeof payload.error === 'string'))) {
+      tauriProxyBases.add(base);
     }
     if (!response.ok) {
+      if (usedTauriProxy && /authorization cancelled|requires approval/i.test(rawText || payload?.error || '')) {
+        throw new BridgeApiError(
+          'TauriTavern 未授权访问本机桥接地址，请在弹窗中点击「信任并连接」后重试',
+          { status: response.status, code: 'tauri-endpoint-denied' }
+        );
+      }
       const code = payload?.error || ('http-' + response.status);
       const hint = response.status === 401
         ? '配对凭据无效或已更换（401）'

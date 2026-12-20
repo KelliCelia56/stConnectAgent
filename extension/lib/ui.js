@@ -369,6 +369,12 @@ export function mountPanel(handlers) {
   const isOpen = () => !root.classList.contains('stca-hidden');
   return {
     render, isOpen, restore: () => runBusy(handlers.onRestore),
+    handleBack() {
+      if (!isOpen()) return false;
+      if (drawer) { close(); return true; }
+      hide();
+      return true;
+    },
     toggleOpen() {
       if (isOpen()) { hide(); return; }
       root.classList.remove('stca-hidden');

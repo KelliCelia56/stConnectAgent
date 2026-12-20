@@ -2,7 +2,7 @@ import path from 'node:path';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { androidJobs } from '../probes/explorer/repository.mjs';
-import { loopback, parseAllowedOrigins } from './security.mjs';
+import { DEFAULT_ORIGINS, loopback, parseAllowedOrigins } from './security.mjs';
 
 export function resolveConfigPath(value) {
   if (value.startsWith('~/')) return path.resolve(homedir(), value.slice(2));
@@ -27,7 +27,7 @@ export function loadConfig({ env = process.env, argv = process.argv.slice(2) } =
   return {
     port: positive(port ?? 17381, 65535),
     autoPort: port == null,
-    origins: parseAllowedOrigins(values.origins ?? env.STCA_ORIGINS ?? ('http://' + loopback + ':8000,http://localhost:8000')),
+    origins: parseAllowedOrigins(values.origins ?? env.STCA_ORIGINS ?? DEFAULT_ORIGINS),
     jobsRoot: resolveConfigPath(jobs || (process.platform === 'android' ? androidJobs : path.join(home, 'charactercards', 'stConnectAgent', 'jobs'))),
     autoJobsRoot: !jobs,
     stateRoot: path.resolve(values['state-root'] || env.STCA_STATE_ROOT || state),

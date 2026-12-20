@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createBridgeApi, isPluginProxyUrl, parsePairing, validateBridgeUrl } from '../extension/lib/api.js';
+import { createBridgeApi, isPluginProxyUrl, isTauriTavern, parsePairing, validateBridgeUrl } from '../extension/lib/api.js';
+import { createExtensionController } from '../extension/index.js';
+import { mountPanel } from '../extension/lib/ui.js';
 import { createContextPicker } from '../extension/lib/context-picker.js';
 import { createTools, diffChunks } from '../extension/lib/tools.js';
 
@@ -42,6 +44,220 @@ test('connection sheet renders the paste control and submits the pasted instance
   await button('连接').click();
   assert.deepEqual(submitted, expected);
   assert.equal(nodes.some(n => String(n.textContent).includes('旧版 DSH')), false);
+});
+
+test('connection sheet hides ST server plugin button and shows TauriTavern hint in TauriTavern', async t => {
+  const nodes = [];
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const origTT = Object.getOwnPropertyDescriptor(globalThis, '__TAURITAVERN__');
+  t.after(() => {
+    if (origDoc) Object.defineProperty(globalThis, 'document', origDoc); else delete globalThis.document;
+    if (origTT) Object.defineProperty(globalThis, '__TAURITAVERN__', origTT); else delete globalThis.__TAURITAVERN__;
+  });
+  globalThis.__TAURITAVERN__ = { abiVersion: 2 };
+  globalThis.document = {
+    createTextNode: text => ({ textContent: text }),
+    createElement(tag) {
+      const node = {
+        tag, textContent: '',
+        setAttribute(name, value) { this[name] = value; },
+        addEventListener(name, handler) { this[name] = handler; },
+        appendChild(child) { this.textContent += child.textContent; },
+      };
+      nodes.push(node);
+      return node;
+    },
+  };
+  const tools = createTools({ connect: () => {} });
+  tools.render.connection({
+    capabilities: { warnings: [] }, connection: {},
+    config: { bridgeUrl: 'http://127.0.0.1:17381', pairToken: '' },
+  });
+  assert.equal(nodes.some(n => n.tag === 'button' && n.textContent.includes('ST 服务端插件')), false);
+  assert.equal(nodes.some(n => String(n.textContent).includes('信任并连接')), true);
+});
+
+test('TauriTavern /proxy/ fallback activates only on network errors, caches per base, and surfaces consent denial', async t => {
+  assert.equal(isTauriTavern({}), false);
+  assert.equal(isTauriTavern({ __TAURITAVERN__: {} }), true);
+  assert.equal(isTauriTavern({ __TAURI_RUNNING__: true }), true);
+
+  // Direct succeeds: never touches /proxy/
+  const directCalls = [];
+  const directApi = createBridgeApi({
+    tauriHost: true,
+    getConfig: () => ({ bridgeUrl: 'http://127.0.0.1:17381', pairToken: 'tok', userScope: 'u1' }),
+    fetchImpl: async url => {
+      directCalls.push(url);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    },
+  });
+  await directApi.health();
+  assert.deepEqual(directCalls, ['http://127.0.0.1:17381/v1/health']);
+
+  // Non-Tauri host never falls back to /proxy/
+  const stCalls = [];
+  const stApi = createBridgeApi({
+    tauriHost: false,
+    getConfig: () => ({ bridgeUrl: 'http://127.0.0.1:17381', pairToken: 'tok', userScope: 'u1' }),
+    fetchImpl: async url => { stCalls.push(url); throw new TypeError('Failed to fetch'); },
+  });
+  await assert.rejects(() => stApi.health(), { isNetwork: true });
+  assert.deepEqual(stCalls, ['http://127.0.0.1:17381/v1/health']);
+
+  // TauriTavern falls back on TypeError, sends X-STCA-Origin, and caches the proxy base.
+  const proxyCalls = [];
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  t.after(() => {
+    if (origLoc) Object.defineProperty(globalThis, 'location', origLoc); else delete globalThis.location;
+  });
+  Object.defineProperty(globalThis, 'location', { value: { origin: 'http://tauri.localhost' }, configurable: true });
+  const ttApi = createBridgeApi({
+    tauriHost: true,
+    getConfig: () => ({ bridgeUrl: 'http://127.0.0.1:17381', pairToken: 'tok', userScope: 'u1' }),
+    getHostHeaders: () => ({ 'X-CSRF-Token': 'dummy' }),
+    fetchImpl: async (url, init) => {
+      proxyCalls.push({ url, init });
+      if (!url.startsWith('/proxy/')) throw new TypeError('ERR_CLEARTEXT_NOT_PERMITTED');
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    },
+  });
+  await ttApi.health();
+  await ttApi.models();
+  assert.equal(proxyCalls.length, 3);
+  assert.equal(proxyCalls[0].url, 'http://127.0.0.1:17381/v1/health');
+  assert.equal(proxyCalls[1].url, '/proxy/' + encodeURIComponent('http://127.0.0.1:17381/v1/health'));
+  assert.equal(proxyCalls[1].init.headers['X-STCA-Origin'], 'http://tauri.localhost');
+  assert.equal(proxyCalls[1].init.headers.Authorization, 'Bearer tok');
+  assert.equal(proxyCalls[1].init.headers['X-STCA-User-Scope'], 'u1');
+  assert.equal(proxyCalls[1].init.credentials, 'same-origin');
+  // Second call goes directly to /proxy/ without retrying direct first.
+  assert.equal(proxyCalls[2].url, '/proxy/' + encodeURIComponent('http://127.0.0.1:17381/v1/models'));
+
+  // Consent denial plain-text error maps cleanly.
+  const deniedApi = createBridgeApi({
+    tauriHost: true,
+    getConfig: () => ({ bridgeUrl: 'http://127.0.0.1:17381', pairToken: 'tok', userScope: 'u1' }),
+    fetchImpl: async url => {
+      if (!url.startsWith('/proxy/')) throw new TypeError('Failed to fetch');
+      return { ok: false, status: 400, text: async () => 'Endpoint authorization cancelled by user' };
+    },
+  });
+  await assert.rejects(() => deniedApi.health(), err => err.code === 'tauri-endpoint-denied' && /信任并连接/.test(err.message));
+});
+
+test('TauriTavern back hook closes drawer, then panel, delegates otherwise, and restores on disable', t => {
+  const saved = {
+    document: Object.getOwnPropertyDescriptor(globalThis, 'document'),
+    matchMedia: Object.getOwnPropertyDescriptor(globalThis, 'matchMedia'),
+    innerWidth: Object.getOwnPropertyDescriptor(globalThis, 'innerWidth'),
+    MutationObserver: Object.getOwnPropertyDescriptor(globalThis, 'MutationObserver'),
+    ResizeObserver: Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver'),
+    back: Object.getOwnPropertyDescriptor(globalThis, '__TAURITAVERN_HANDLE_BACK__'),
+  };
+  t.after(() => {
+    for (const [k, desc] of Object.entries(saved)) {
+      const key = k === 'back' ? '__TAURITAVERN_HANDLE_BACK__' : k;
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  });
+  function makeNode(tag) {
+    const classes = new Set();
+    const listeners = new Map();
+    const node = {
+      tag, localName: tag, id: '', style: { setProperty() {} }, dataset: {}, children: [], childNodes: [],
+      classList: {
+        add: (...c) => c.forEach(x => classes.add(x)),
+        remove: (...c) => c.forEach(x => classes.delete(x)),
+        contains: c => classes.has(c),
+        toggle: (c, force) => { const next = force ?? !classes.has(c); if (next) classes.add(c); else classes.delete(c); return next; },
+      },
+      get className() { return [...classes].join(' '); },
+      set className(v) { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach(x => classes.add(x)); },
+      setAttribute(k, v) { this[k] = v; if (k === 'id') this.id = v; },
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      append(...items) { items.forEach(i => this.appendChild(i)); },
+      appendChild(child) { this.children.push(child); this.childNodes.push(child); return child; },
+      prepend(child) { this.children.unshift(child); this.childNodes.unshift(child); },
+      replaceChildren(...items) { this.children = [...items]; this.childNodes = [...items]; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      get firstChild() { return this.children[0] ?? null; },
+      focus() {}, remove() {},
+      scrollIntoView() {},
+    };
+    node.listeners = listeners;
+    return node;
+  }
+  const body = makeNode('body');
+  const wand = makeNode('div');
+  wand.id = 'extensionsMenu';
+  globalThis.document = {
+    body, activeElement: null,
+    createElement: makeNode,
+    createTextNode: text => ({ textContent: text }),
+    getElementById: id => (id === 'extensionsMenu' ? wand : null),
+    querySelectorAll: () => [],
+  };
+  globalThis.matchMedia = () => ({ matches: false });
+  globalThis.innerWidth = 1024;
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+
+  let prevCalls = 0;
+  const origBack = () => { prevCalls++; return false; };
+  globalThis.__TAURITAVERN_HANDLE_BACK__ = origBack;
+
+  const ctrl = createExtensionController({
+    stGlobal: { getContext: () => ({ extensionSettings: {}, name1: 'User' }) },
+    helperGlobal: null,
+  });
+  ctrl.enable();
+  assert.notEqual(globalThis.__TAURITAVERN_HANDLE_BACK__, origBack);
+  // When closed, delegates to original handler.
+  assert.equal(globalThis.__TAURITAVERN_HANDLE_BACK__(), false);
+  assert.equal(prevCalls, 1);
+
+  // Open panel via wand menu click, then close via back hook.
+  const wandItem = wand.children.at(-1);
+  wandItem.listeners.get('click')();
+  assert.equal(globalThis.__TAURITAVERN_HANDLE_BACK__(), true);
+  assert.equal(prevCalls, 1);
+  // Now closed again -> delegates.
+  assert.equal(globalThis.__TAURITAVERN_HANDLE_BACK__(), false);
+  assert.equal(prevCalls, 2);
+
+  ctrl.disable();
+  assert.equal(globalThis.__TAURITAVERN_HANDLE_BACK__, origBack);
+
+  // Also verify mountPanel().handleBack() closes drawer before hiding panel.
+  const panel = mountPanel({
+    storage: { get: () => '', set() {} },
+    onConnect: async () => null,
+    onCollectPreview: () => ({ messages: [], cutoffFloor: null, totalVisible: 0 }),
+  });
+  panel.render({
+    key: 'k', job: null, pending: false, waiting: false, waitError: '',
+    connection: { status: 'idle' }, targetMatches: true,
+    config: { bridgeUrl: 'http://127.0.0.1:17381', pairToken: '' },
+    capabilities: { warnings: [], readOnlyMode: false },
+    snapshot: { hasCharacter: false, cardName: '', messageCount: 0, ruleRevision: 0 },
+  });
+  panel.toggleOpen();
+  assert.equal(panel.isOpen(), true);
+  const panelNode = body.children.at(-1);
+  // Open drawer by clicking status button -> header -> status
+  const statusBtn = panelNode.children[0].children[0].children[2];
+  statusBtn.listeners.get('click')();
+  // First back closes drawer (panel stays open)
+  assert.equal(panel.handleBack(), true);
+  assert.equal(panel.isOpen(), true);
+  // Second back hides panel
+  assert.equal(panel.handleBack(), true);
+  assert.equal(panel.isOpen(), false);
+  assert.equal(panel.handleBack(), false);
+  panel.destroy();
 });
 
 test('workspace API and ST workspace drawer switch, apply, and reset DSH-synced workspaces', async t => {
@@ -270,7 +486,9 @@ test('context.js projects strictly 4 fields, supports none/recent/range, and deg
   assert.deepEqual(projectChatMessage(leaked), { message_id: 3, name: 'Alice', role: 'assistant', message: 'Hi' });
 
   const chat = [
+    null,
     { name: 'System', mes: 'sys', is_system: true },
+    { name: 'tool', role: 'tool', mes: 'tool output' },
     { name: 'User', mes: 'm1', is_user: true },
     { name: 'Alice', mes: 'm2', is_user: false },
     { name: 'User', mes: 'm3', is_user: true },
@@ -293,9 +511,10 @@ test('context.js projects strictly 4 fields, supports none/recent/range, and deg
   const none = collectChatMessages(ctx, null, { mode: 'none' });
   assert.equal(none.messages.length, 0);
 
-  const recent = collectChatMessages(ctx, null, { mode: 'recent', count: 2, excludedIds: [2] });
-  assert.deepEqual(recent.messages, [{ message_id: 3, name: 'User', role: 'user', message: 'm3' }]);
-  assert.equal(recent.cutoffFloor, 3);
+  const recent = collectChatMessages(ctx, null, { mode: 'recent', count: 2, excludedIds: [4] });
+  assert.deepEqual(recent.messages, [{ message_id: 5, name: 'User', role: 'user', message: 'm3' }]);
+  assert.equal(recent.cutoffFloor, 5);
+  assert.equal(collectChatMessages(ctx, null, { mode: 'recent', count: 10 }).totalVisible, 3);
 
   const helper = {
     getChatMessages: () => [

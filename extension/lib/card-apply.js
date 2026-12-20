@@ -316,7 +316,7 @@ export async function exportCardFile(api, job, { format = 'png', expectedTreeDig
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
   return exported;
 }
